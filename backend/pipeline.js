@@ -1,0 +1,114 @@
+import { createHash } from 'node:crypto';
+
+const sources = [
+  ['YouTube', ['youtube.com', 'youtu.be', 'youtube-nocookie.com']],
+  ['X', ['x.com', 'twitter.com', 't.co']],
+  ['Instagram', ['instagram.com', 'instagr.am']],
+  ['Threads', ['threads.com', 'threads.net']],
+  ['TikTok', ['tiktok.com']],
+  ['Facebook', ['facebook.com', 'fb.watch']],
+  ['LinkedIn', ['linkedin.com', 'lnkd.in']],
+];
+
+const samples = [
+  {
+    topic: '動物',
+    title: '蛇口の水を飲みたい猫',
+    summary: '蛇口に顔を近づけた猫。流れる水は口の手前で頭にかかってしまいます。',
+    transcript: 'あれ、水が飲みたいの？ 頭がびしょびしょだよ。',
+    scene: '猫が水を飲もうとして蛇口に頭を近づける。水が頭にかかって口に届かない。',
+    thumbnail: '/thumbnails/cat.jpg',
+  },
+  {
+    topic: '料理',
+    title: 'フライパンで焼くパリパリ餃子',
+    summary: '餃子を並べて蒸し焼きにし、最後にふたを外して底をカリッと仕上げます。',
+    transcript: '水を入れてふたをします。水がなくなったら、最後にごま油を回しかけます。',
+    scene: '黒いフライパンに餃子が並び、焼き目がついた皮がきつね色になる。',
+    thumbnail: '/thumbnails/food.jpg',
+  },
+  {
+    topic: '旅行',
+    title: '湖畔を走る朝のローカル線',
+    summary: '木々が色づく湖畔を、小さな電車がゆっくりと通り過ぎます。',
+    transcript: null,
+    scene: '紅葉した木々の間を抜け、青い湖のそばを電車が横切る。',
+    thumbnail: '/thumbnails/travel.jpg',
+  },
+];
+
+const concepts = [
+  /猫|ねこ|ネコ|子猫|kitten|\bcat\b/iu,
+  /蛇口|水道|faucet|\btap\b/iu,
+  /かか[るっ]|濡れ|びしょ|浴び|splash|\bwet\b/iu,
+  /飲[みむもめ]|口に届|喉|drink|thirst/iu,
+  /餃子|ギョーザ|ぎょうざ|gyoza|dumpling/iu,
+  /料理|レシピ|調理|自炊|cooking|recipe/iu,
+  /焼[くき]|パリパリ|カリ[ッっ]|蒸し|crispy/iu,
+  /電車|列車|鉄道|ローカル線|train|railway/iu,
+  /湖|湖畔|水辺|lake/iu,
+  /紅葉|秋|autumn|foliage/iu,
+  /旅行|旅先|観光|散歩|travel|trip/iu,
+  /動物|ペット|animal|\bpet\b/iu,
+];
+
+export function platformFor(hostname) {
+  const host = hostname.replace(/\.$/, '');
+  return sources.find(([, domains]) => domains.some((domain) => (
+    host === domain || host.endsWith(`.${domain}`)
+  )))?.[0] ?? 'ウェブ';
+}
+
+export function normalizeText(text) {
+  return text.normalize('NFKC').toLowerCase();
+}
+
+export function mockEmbedding(text) {
+  const normalized = normalizeText(text);
+  const values = concepts.map((pattern) => Number(pattern.test(normalized)));
+  const length = Math.hypot(...values) || 1;
+  return values.map((value) => value / length);
+}
+
+export function buildMockPost(link) {
+  const url = new URL(link.url);
+  const youtube = platformFor(url.hostname) === 'YouTube';
+  const parts = url.pathname.split('/').filter(Boolean);
+  const videoId = youtube ? url.searchParams.get('v') ?? parts.at(-1) : null;
+  const contentKey = videoId ?? `${url.origin}${url.pathname}`;
+  const example = videoId === 'J---aiyznGQ' || /keyboardcat|\bcat\b|kitten/i.test(url.pathname)
+    ? samples[0]
+    : samples[createHash('sha256').update(contentKey).digest()[0] % samples.length];
+  return {
+    ...example,
+    embedding: mockEmbedding([example.title, example.summary, example.transcript, example.scene, example.topic].join(' ')),
+    processed_at: new Date().toISOString(),
+    processing_status: 'ready',
+  };
+}
+
+export function startPipeline(store, interval = 1500) {
+  let running = false;
+  const timer = setInterval(async () => {
+    if (running) return;
+    running = true;
+    try {
+      const batch = await store.pending();
+      for (const link of batch) {
+        let result;
+        try {
+          result = buildMockPost(link);
+        } catch {
+          result = { processing_status: 'failed', processed_at: new Date().toISOString() };
+        }
+        await store.finish(link.id, result);
+      }
+    } catch (error) {
+      console.error('Pipeline:', error.message);
+    } finally {
+      running = false;
+    }
+  }, interval);
+  timer.unref();
+  return () => clearInterval(timer);
+}
