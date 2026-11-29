@@ -84,7 +84,7 @@ async function readLink(request) {
   return { url: url.href, hostname: url.hostname, platform: platformFor(url.hostname) };
 }
 
-export function createApp({ store, appToken, saveToken }) {
+export function createApp({ store, appToken, saveToken, enqueueMetadata, mock = true }) {
   const openAccess = appToken === undefined && saveToken === undefined;
   if (!openAccess && (!appToken || !saveToken || /\s/.test(appToken + saveToken) || appToken === saveToken)) {
     throw new Error('APP_TOKEN と SAVE_TOKEN には、空白を含まない異なる値が必要です。');
@@ -94,7 +94,7 @@ export function createApp({ store, appToken, saveToken }) {
 
   return createServer({ requestTimeout: 15_000, headersTimeout: 10_000 }, async (request, response) => {
     response.setHeader('Cache-Control', 'no-store');
-    response.setHeader('Content-Security-Policy', "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'");
+    response.setHeader('Content-Security-Policy', "default-src 'self'; img-src 'self' https:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'");
     response.setHeader('X-Content-Type-Options', 'nosniff');
     response.setHeader('Referrer-Policy', 'no-referrer');
 
@@ -104,8 +104,9 @@ export function createApp({ store, appToken, saveToken }) {
 
       const listing = target.pathname === '/api/items';
       const saving = target.pathname === '/api/save';
-      if (!listing && !saving) throw new RequestError(404, 'ページが見つかりません。');
-      const method = listing ? 'GET' : 'POST';
+      const removedId = /^\/api\/items\/([\w-]{1,64})$/.exec(target.pathname)?.[1];
+      if (!listing && !saving && !removedId) throw new RequestError(404, 'ページが見つかりません。');
+      const method = listing ? 'GET' : saving ? 'POST' : 'DELETE';
       if (request.method !== method) {
         response.setHeader('Allow', method);
         throw new RequestError(405, 'このメソッドは使えません。');
@@ -114,6 +115,7 @@ export function createApp({ store, appToken, saveToken }) {
       if (!openAccess) {
         const token = request.headers.authorization?.match(/^Bearer (\S+)$/i)?.[1] ?? '';
         const tokenHash = hash(token);
+        // The Shortcut token may only save; browsing and deleting need the app token.
         if (!timingSafeEqual(tokenHash, appHash) && !(saving && timingSafeEqual(tokenHash, saveHash))) {
           response.setHeader('WWW-Authenticate', 'Bearer');
           throw new RequestError(401, 'アプリ用のアクセストークンを確認してください。');
@@ -121,8 +123,16 @@ export function createApp({ store, appToken, saveToken }) {
       }
 
       if (saving) {
-        const created = await store.save(await readLink(request));
+        const link = await readLink(request);
+        const created = await store.save(link);
+        if (enqueueMetadata) await enqueueMetadata(link);
         json(response, created ? 201 : 200, { saved: true, duplicate: !created });
+        return;
+      }
+
+      if (removedId) {
+        if (!(await store.remove(removedId))) throw new RequestError(404, '投稿が見つかりません。');
+        json(response, 200, { deleted: true });
         return;
       }
 
@@ -142,7 +152,7 @@ export function createApp({ store, appToken, saveToken }) {
         nextOffset: posts.length - offset > PAGE_SIZE ? offset + PAGE_SIZE : null,
         platforms,
         topics,
-        mock: true,
+        mock,
       });
     } catch (error) {
       if (error instanceof RequestError) {

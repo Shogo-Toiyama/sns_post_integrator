@@ -2,8 +2,12 @@
   "name": "sns-post-integrator",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=22.12" },
-  "workspaces": ["frontend"],
+  "engines": {
+    "node": ">=22.12"
+  },
+  "workspaces": [
+    "frontend"
+  ],
   "scripts": {
     "dev": "concurrently --kill-others --names api,web \"npm run dev:api\" \"npm run dev:web\"",
     "dev:api": "node --watch backend/server.js --demo",
@@ -15,5 +19,10 @@
   },
   "devDependencies": {
     "concurrently": "^9.2.0"
+  },
+  "dependencies": {
+    "@google-cloud/firestore": "^9.4.1",
+    "@google-cloud/tasks": "^7.3.1",
+    "cheerio": "^1.2.0"
   }
 }

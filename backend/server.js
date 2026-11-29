@@ -2,8 +2,10 @@ import { randomBytes } from 'node:crypto';
 import { networkInterfaces } from 'node:os';
 import { resolve } from 'node:path';
 import { createApp } from './app.js';
+import { createCloudStore, createMetadataEnqueuer } from './cloud.js';
 import { startPipeline } from './pipeline.js';
 import { createDemoStore, createSupabaseStore } from './store.js';
+import { createMetadataWorker } from './worker.js';
 
 const lan = process.argv.includes('--lan');
 const demo = lan || process.argv.includes('--demo');
@@ -13,7 +15,21 @@ const port = Number(process.env.PORT ?? '3000');
 let store;
 let appToken;
 let saveToken;
-if (demo) {
+const cloud = process.env.APP_MODE === 'cloud';
+const worker = process.env.APP_MODE === 'metadata-worker';
+let enqueueMetadata;
+if (cloud || worker) {
+  store = createCloudStore();
+  if (cloud) {
+    const { APP_TOKEN, SAVE_TOKEN, METADATA_QUEUE, METADATA_WORKER_URL, METADATA_INVOKER } = process.env;
+    if (!APP_TOKEN || !SAVE_TOKEN || !METADATA_QUEUE || !METADATA_WORKER_URL || !METADATA_INVOKER) {
+      throw new Error('Cloud RunのキーとCloud Tasksの設定が必要です。');
+    }
+    appToken = APP_TOKEN;
+    saveToken = SAVE_TOKEN;
+    enqueueMetadata = createMetadataEnqueuer({ queue: METADATA_QUEUE, workerUrl: METADATA_WORKER_URL, invoker: METADATA_INVOKER });
+  }
+} else if (demo) {
   const defaultFile = lan ? '.data/iphone-posts.json' : '.data/demo-posts.json';
   store = createDemoStore({ file: resolve(process.env.DEMO_DATA_FILE || defaultFile) });
   if (lan) {
@@ -30,7 +46,9 @@ if (demo) {
   saveToken = SAVE_TOKEN;
 }
 
-const app = createApp({ store, appToken, saveToken });
+const app = worker
+  ? createMetadataWorker({ store, youtubeApiKey: process.env.YOUTUBE_API_KEY })
+  : createApp({ store, appToken, saveToken, enqueueMetadata, mock: !cloud });
 app.listen(port, host, () => {
   const actualPort = app.address().port;
   console.log(`Local: http://${host === '0.0.0.0' ? '127.0.0.1' : host}:${actualPort}`);
@@ -42,6 +60,8 @@ app.listen(port, host, () => {
     if (!process.env.APP_TOKEN) console.log(`ブラウザ用の今回のトークン: ${appToken}`);
     if (!process.env.SAVE_TOKEN) console.log(`ショートカット用の今回のトークン: ${saveToken}`);
   }
-  const stopPipeline = startPipeline(store);
-  app.on('close', stopPipeline);
+  if (!cloud && !worker) {
+    const stopPipeline = startPipeline(store);
+    app.on('close', stopPipeline);
+  }
 });

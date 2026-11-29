@@ -2,7 +2,29 @@
 
 SNSで共有した投稿を、あとから検索して開く家族用のMVPです。ウェブ画面には検索、アプリ・トピックの絞り込み、最近保存した投稿が表示されます。
 
-## iPhoneで一通り試す
+## フェーズ1のクラウド版をiPhoneで試す
+
+[Cloud Runの試用画面](https://sns-link-book-1058758057454.us-central1.run.app)をSafariで開きます。家族ごとのアカウントは作らず、ブラウザ用とショートカット用の共有キーを別々に使います。ブラウザ用は初回に入力し、ショートカット用は以下のヘッダーに一度設定します。
+
+Google Cloud CLIでプロジェクトにアクセスできる人は、各キーを次のコマンドで表示できます。
+
+```sh
+gcloud secrets versions access 1 --secret=sns-app-token --project=sns-post-integrator-shogo
+gcloud secrets versions access 1 --secret=sns-save-token --project=sns-post-integrator-shogo
+```
+
+1. iPhoneの「ショートカット」で「SNSに保存」を作り、詳細で「共有シートに表示」を有効にします。受け入れる入力は「URL」と「テキスト」です。
+2. 「入力からURLを取得」で共有入力からURLを取り出し、「リストから項目を取得」で最初の1件を選びます。
+3. 「URLの内容を取得」で `https://sns-link-book-1058758057454.us-central1.run.app/api/save` へ `POST` します。ヘッダーは `Authorization` に `Bearer <ショートカット用キー>`、本文は `JSON` を選び、キー `url` に手順2のURLを設定します。
+4. YouTubeまたはXのアプリで投稿を共有し、iOSの共有シートから「SNSに保存」を選びます。Safariの「最近保存した投稿」で確認します。プレビュー取得に時間がかかる場合は「更新」を押します。カードをタップすると元の投稿が開きます。
+
+[Appleの共有入力設定](https://support.apple.com/guide/shortcuts/input-types-apd7644168e1/ios) · [AppleのPOST／JSON設定](https://support.apple.com/en-tm/guide/shortcuts/apd58d46713f/ios)
+
+Cloud Runで `APP_MODE=cloud` のサービスがReact画面とAPIを配信し、Firestoreの `saved_posts` に元URLを保存します。Cloud Tasksが `APP_MODE=metadata-worker` の非公開サービスをサービスアカウントで呼び出します。キュー登録が失敗した場合は、同じURLを共有し直すことで再登録できます。
+
+YouTubeではData APIからタイトル・説明・サムネイルURLを取得し、必要に応じてoEmbedに切り替えます。Xでは公開投稿のoEmbedとページのプレビュー情報を使います。その他のSNSは取得できる公開ページのメタデータを利用し、取得先が対応していない場合や公開プレビューがない場合もリンクを保存します。画像は取得したプレビューのURLを保存します。文字起こし、動画説明、ベクトル検索はフェーズ2です。
+
+## ローカルのモックをiPhoneで試す
 
 MacとiPhoneを同じWi-Fiにつないで、リポジトリのルートから起動します。Node.js 22.12以降が必要です。
 

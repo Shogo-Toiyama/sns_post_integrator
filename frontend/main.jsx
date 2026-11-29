@@ -22,8 +22,9 @@ async function requestItems({ token, filters, offset, signal }) {
   return data;
 }
 
-function PostCard({ item }) {
-  const title = item.title ?? (item.processing_status === 'failed' ? '投稿情報を取得できませんでした' : '投稿を処理中…');
+function PostCard({ item, onDelete, deleting }) {
+  const pending = item.processing_status === 'pending';
+  const title = item.title ?? (pending ? '投稿情報を取得中…' : `${item.platform}のリンク`);
   return (
     <li>
       <a className="post-card" href={item.url} target="_blank" rel="noopener noreferrer">
@@ -38,15 +39,18 @@ function PostCard({ item }) {
           </div>
           <h3>{title}</h3>
           {item.summary && <p className="summary">{item.summary}</p>}
+          {['unavailable', 'failed'].includes(item.processing_status) && <p className="summary">リンクを保存しました。プレビューは取得できませんでした。</p>}
           <time dateTime={item.created_at}>{dateFormat.format(new Date(item.created_at))}</time>
         </div>
       </a>
+      <button type="button" className="delete-button" onClick={() => onDelete(item)} disabled={deleting}
+        aria-label="この投稿を削除">{deleting ? '削除中…' : '削除'}</button>
     </li>
   );
 }
 
 function App() {
-  const [token, setToken] = useState(() => sessionStorage.getItem(tokenKey) ?? '');
+  const [token, setToken] = useState(() => localStorage.getItem(tokenKey) ?? '');
   const [mode, setMode] = useState('checking');
   const [mock, setMock] = useState(false);
   const [items, setItems] = useState([]);
@@ -57,6 +61,7 @@ function App() {
   const [loading, setLoading] = useState(false);
   const [searchText, setSearchText] = useState('');
   const [filters, setFilters] = useState(emptyFilters);
+  const [deletingId, setDeletingId] = useState(null);
   const activeRequest = useRef(null);
   const expanded = useRef(false);
   const tokenInput = useRef(null);
@@ -75,7 +80,7 @@ function App() {
       const data = await requestItems({ token: accessToken, filters: selection, offset, signal: controller.signal });
       if (controller.signal.aborted) return;
       if (!data) {
-        sessionStorage.removeItem(tokenKey);
+        localStorage.removeItem(tokenKey);
         setToken('');
         setItems([]);
         setNextOffset(null);
@@ -108,7 +113,7 @@ function App() {
   }, []);
 
   useEffect(() => {
-    load(sessionStorage.getItem(tokenKey) ?? '', emptyFilters);
+    load(localStorage.getItem(tokenKey) ?? '', emptyFilters);
     return () => activeRequest.current?.abort();
   }, [load]);
 
@@ -117,22 +122,41 @@ function App() {
     function refresh() {
       if (!document.hidden && !expanded.current) load(token, filters, { background: true });
     }
-    const timer = window.setInterval(refresh, 3000);
+    const timer = mock || items.some((item) => item.processing_status === 'pending')
+      ? window.setInterval(refresh, 4000) : undefined;
     document.addEventListener('visibilitychange', refresh);
     return () => {
       window.clearInterval(timer);
       document.removeEventListener('visibilitychange', refresh);
     };
-  }, [load, mode, token, filters]);
+  }, [load, mode, token, filters, items, mock]);
 
   function unlock(event) {
     event.preventDefault();
     const entered = tokenInput.current.value.trim();
     if (!entered) return;
-    sessionStorage.setItem(tokenKey, entered);
+    localStorage.setItem(tokenKey, entered);
     tokenInput.current.value = '';
     setToken(entered);
     load(entered, filters);
+  }
+
+  async function removeItem(item) {
+    if (!window.confirm('この投稿をリンク帳から削除しますか？（元の投稿は消えません）')) return;
+    setDeletingId(item.id);
+    setError('');
+    try {
+      const response = await fetch(`/api/items/${encodeURIComponent(item.id)}`, {
+        method: 'DELETE',
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      });
+      if (!response.ok && response.status !== 404) throw new Error();
+      setItems((previous) => previous.filter((entry) => entry.id !== item.id));
+    } catch {
+      setError('削除できませんでした。時間をおいてもう一度お試しください。');
+    } finally {
+      setDeletingId(null);
+    }
   }
 
   function applyFilters(next) {
@@ -181,7 +205,7 @@ function App() {
             }} role="search">
               <label className="visually-hidden" htmlFor="post-search">投稿を検索</label>
               <div className="form-row">
-                <input id="post-search" type="search" placeholder="例：蛇口の水を飲もうとする猫"
+                <input id="post-search" type="search" placeholder={mock ? '例：蛇口の水を飲もうとする猫' : 'タイトルや説明文で検索'}
                   maxLength={200} value={searchText} onChange={(event) => setSearchText(event.target.value)} />
                 <button type="submit">検索</button>
               </div>
@@ -193,12 +217,12 @@ function App() {
                   {platforms.map((platform) => <option key={platform}>{platform}</option>)}
                 </select>
               </label>
-              <label>トピック
+              {mock && <label>トピック
                 <select value={filters.topic} onChange={(event) => applyFilters({ ...filters, topic: event.target.value })}>
                   <option value="">すべて</option>
                   {topics.map((topic) => <option key={topic}>{topic}</option>)}
                 </select>
-              </label>
+              </label>}
               {filtered && (
                 <button type="button" className="secondary" onClick={() => {
                   setSearchText('');
@@ -215,7 +239,7 @@ function App() {
             </div>
             {mock && <p className="mock-note">画像・タイトル・トピックはテスト用です。カードをタップすると共有した元の投稿が開きます。</p>}
             {error && <p className="message" role="status">{error}</p>}
-            {items.length > 0 && <ul className="post-list">{items.map((item) => <PostCard key={item.id} item={item} />)}</ul>}
+            {items.length > 0 && <ul className="post-list">{items.map((item) => <PostCard key={item.id} item={item} onDelete={removeItem} deleting={deletingId === item.id} />)}</ul>}
             {!items.length && !error && (
               <div className="empty" role="status">
                 {loading ? '読み込み中…' : filtered ? '条件に合う投稿がありません。' : 'SNSの共有メニューから投稿を保存すると、ここに表示されます。'}

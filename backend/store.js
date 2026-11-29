@@ -53,6 +53,10 @@ export function createDemoStore({ file } = {}) {
         }, ...previous];
       });
     },
+    remove(id) {
+      return mutate((previous) => previous.some((item) => item.id === id)
+        ? previous.filter((item) => item.id !== id) : null);
+    },
     async catalog() {
       await load();
       return records;
@@ -101,6 +105,13 @@ export function createSupabaseStore({ url, secretKey }) {
           Prefer: 'resolution=ignore-duplicates,return=representation',
         },
         body: JSON.stringify(link),
+      });
+      return rows.length > 0;
+    },
+    async remove(id) {
+      const rows = await query({ id: `eq.${id}`, select: 'id' }, {
+        method: 'DELETE',
+        headers: { Prefer: 'return=representation' },
       });
       return rows.length > 0;
     },

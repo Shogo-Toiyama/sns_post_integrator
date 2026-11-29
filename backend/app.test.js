@@ -96,3 +96,21 @@ test('persists the received URL, analyzes it in the background, and finds it by 
   query.set('topic', '料理');
   assert.deepEqual((await (await fetch(`${base}/api/items?${query}`, options)).json()).items, []);
 });
+
+test('deletes a saved post with the app token only', async (t) => {
+  const base = await startApp(t, { appToken: 'app-token', saveToken: 'shortcut-token' });
+  assert.equal((await save(base, 'https://example.test/a', 'shortcut-token')).status, 201);
+  const app = { headers: { Authorization: 'Bearer app-token' } };
+  const [{ id }] = (await (await fetch(`${base}/api/items`, app)).json()).items;
+
+  const remove = (token) => fetch(`${base}/api/items/${id}`, {
+    method: 'DELETE',
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  });
+  assert.equal((await remove()).status, 401);
+  assert.equal((await remove('shortcut-token')).status, 401);
+  assert.equal((await remove('app-token')).status, 200);
+  assert.equal((await remove('app-token')).status, 404);
+  assert.deepEqual((await (await fetch(`${base}/api/items`, app)).json()).items, []);
+  assert.equal((await save(base, 'https://example.test/a', 'shortcut-token')).status, 201);
+});
