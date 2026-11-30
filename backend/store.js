@@ -2,8 +2,9 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 
-export function createDemoStore({ file } = {}) {
-  let records = [];
+export function createDemoStore({ file, fixtures = [] } = {}) {
+  const fixtureIds = new Set(fixtures.map((item) => item.id));
+  let records = fixtures;
   let tail = Promise.resolve();
   let loaded;
   const images = new Map(); // demo only: thumbnails are not kept across restarts
@@ -11,7 +12,7 @@ export function createDemoStore({ file } = {}) {
   function load() {
     loaded ??= file
       ? readFile(file, 'utf8').then((data) => {
-          records = JSON.parse(data);
+          records = [...JSON.parse(data), ...fixtures];
         }, (error) => {
           if (error.code !== 'ENOENT') throw error;
         })
@@ -28,7 +29,8 @@ export function createDemoStore({ file } = {}) {
         await mkdir(dirname(file), { recursive: true });
         const temporary = `${file}.${randomUUID()}.tmp`;
         try {
-          await writeFile(temporary, JSON.stringify(updated, null, 2), { mode: 0o600 });
+          const saved = updated.filter((item) => !fixtureIds.has(item.id));
+          await writeFile(temporary, JSON.stringify(saved, null, 2), { mode: 0o600 });
           await rename(temporary, file);
         } catch (error) {
           await rm(temporary, { force: true });

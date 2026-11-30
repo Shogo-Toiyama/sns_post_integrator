@@ -79,12 +79,41 @@ export function buildMockPost(link) {
   const example = videoId === 'J---aiyznGQ' || /keyboardcat|\bcat\b|kitten/i.test(url.pathname)
     ? samples[0]
     : samples[createHash('sha256').update(contentKey).digest()[0] % samples.length];
+  return mockAnalysis(example);
+}
+
+function mockAnalysis(example) {
   return {
     ...example,
     embedding: mockEmbedding([example.title, example.summary, example.transcript, example.scene, example.topic].join(' ')),
     processed_at: new Date().toISOString(),
     processing_status: 'ready',
   };
+}
+
+export function buildDemoPosts(now = new Date()) {
+  const entries = [
+    [0, 'Instagram', 0], [0, 'YouTube', 1],
+    [1, 'TikTok', 2], [1, 'Threads', 0],
+    [4, 'Instagram', 1],
+    [9, 'YouTube', 2], [9, 'TikTok', 0], [9, 'Facebook', 1], [9, 'X', 2], [9, 'LinkedIn', 0],
+    [10, 'Threads', 1],
+    [null, 'YouTube', 2],
+  ];
+
+  return entries.map(([daysAgo, platform, sample], index) => {
+    const savedAt = daysAgo === null ? new Date(now.getFullYear() - 1, 0, 4, 12) : new Date(now);
+    if (daysAgo !== null) savedAt.setDate(savedAt.getDate() - daysAgo);
+    const id = `demo-${index + 1}`;
+    return {
+      ...mockAnalysis(samples[sample]),
+      id,
+      url: `https://example.test/${id}`,
+      hostname: 'example.test',
+      platform,
+      created_at: savedAt.toISOString(),
+    };
+  });
 }
 
 export function startPipeline(store, interval = 1500) {

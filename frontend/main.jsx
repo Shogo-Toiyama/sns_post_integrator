@@ -12,6 +12,8 @@ import './style.css';
 
 const tokenKey = 'sns-link-book-token';
 const dateFormat = new Intl.DateTimeFormat('ja-JP', { dateStyle: 'medium', timeStyle: 'short' });
+const monthDayFormat = new Intl.DateTimeFormat('ja-JP', { month: 'long', day: 'numeric' });
+const yearMonthDayFormat = new Intl.DateTimeFormat('ja-JP', { dateStyle: 'long' });
 const emptySelection = { platform: [], topic: [] };
 const emptyFilters = { q: '', ...emptySelection };
 const platformIcons = new Map([
@@ -138,6 +140,47 @@ function PostTile({ item, onLongPress }) {
   );
 }
 
+function localDayKey(date) {
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${date.getFullYear()}-${month}-${day}`;
+}
+
+function groupPostsByDate(items) {
+  const today = new Date();
+  const yesterday = new Date(today);
+  yesterday.setDate(yesterday.getDate() - 1);
+  const todayKey = localDayKey(today);
+  const yesterdayKey = localDayKey(yesterday);
+  const groups = new Map();
+
+  for (const item of items) {
+    const date = new Date(item.created_at ?? NaN);
+    const key = Number.isNaN(date.getTime()) ? null : localDayKey(date);
+    if (!groups.has(key)) {
+      let label = '日付不明';
+      if (key === todayKey) label = '今日';
+      else if (key === yesterdayKey) label = '昨日';
+      else if (key !== null) {
+        const format = date.getFullYear() === today.getFullYear() ? monthDayFormat : yearMonthDayFormat;
+        label = format.format(date);
+      }
+      groups.set(key, { key, label, items: [] });
+    }
+    groups.get(key).items.push(item);
+  }
+
+  return [...groups.values()];
+}
+
+function PostGrid({ items, onLongPress }) {
+  return (
+    <ul className="tile-grid">
+      {items.map((item) => <li key={item.id}><PostTile item={item} onLongPress={onLongPress} /></li>)}
+    </ul>
+  );
+}
+
 function useSheetDrag(onClose) {
   const [offset, setOffset] = useState(0);
   const [dragging, setDragging] = useState(false);
@@ -179,6 +222,7 @@ function useSheetDrag(onClose) {
 function DetailSheet({ item, openingPointer, onClose, onDelete }) {
   const { className, style, handle } = useSheetDrag(onClose);
   const [waitingForRelease, setWaitingForRelease] = useState(Boolean(openingPointer));
+  const [selectionLocked, setSelectionLocked] = useState(Boolean(openingPointer));
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -189,6 +233,7 @@ function DetailSheet({ item, openingPointer, onClose, onDelete }) {
 
   useLayoutEffect(() => {
     if (!openingPointer) return undefined;
+    window.getSelection()?.removeAllRanges();
     const listeners = new AbortController();
     const capture = { capture: true, signal: listeners.signal };
     const canVibrate = openingPointer.type === 'touch' && typeof navigator.vibrate === 'function';
@@ -244,7 +289,11 @@ function DetailSheet({ item, openingPointer, onClose, onDelete }) {
   }
 
   return (
-    <div className="sheet-backdrop" onPointerDownCapture={() => { pointerStarted.current = !waitingForRelease; }}
+    <div className="sheet-backdrop" data-selection-locked={selectionLocked || undefined}
+      onPointerDownCapture={(event) => {
+        pointerStarted.current = !waitingForRelease;
+        if (pointerStarted.current && event.target !== event.currentTarget) setSelectionLocked(false);
+      }}
       onPointerCancelCapture={() => { pointerStarted.current = false; }}
       onContextMenuCapture={(event) => { if (waitingForRelease) event.preventDefault(); }}
       onClickCapture={(event) => {
@@ -308,6 +357,8 @@ function FilterSheet({ filters, query, token, platforms, topics, onClose, onAppl
     const dialog = dialogRef.current;
     const previous = document.body.style.overflow;
     dialog.showModal();
+    // The browser may focus the close button automatically when the sheet opens.
+    if (dialog.contains(document.activeElement)) document.activeElement.blur();
     document.body.style.overflow = 'hidden';
     return () => {
       dialog.close();
@@ -416,8 +467,6 @@ function App() {
   const expanded = useRef(false);
   const tokenInput = useRef(null);
   const searchInput = useRef(null);
-  const searchButton = useRef(null);
-  const filterButton = useRef(null);
   const query = searchText.trim();
 
   const load = useCallback(async (accessToken, selection, { offset = 0, background = false, refresh = false } = {}) => {
@@ -511,11 +560,6 @@ function App() {
     load(entered, filters);
   }
 
-  function closeSearch() {
-    setSearching(false);
-    searchButton.current?.focus();
-  }
-
   function clearSearch() {
     setSearchText('');
     if (filters.q) applyFilters({ ...filters, q: '' });
@@ -545,11 +589,11 @@ function App() {
     }
   }
 
-  const closeSheet = useCallback(() => setSelection(null), []);
-  function closeFilter() {
-    setFilterOpen(false);
-    filterButton.current?.focus({ preventScroll: true });
+  function openDetail(item, openingPointer) {
+    setSelection({ id: item.id, openingPointer });
   }
+
+  const closeSheet = useCallback(() => setSelection(null), []);
   const selected = items.find((item) => item.id === selection?.id);
   const ready = mode === 'ready';
   const filterCount = filters.platform.length + filters.topic.length;
@@ -557,12 +601,12 @@ function App() {
 
   return (
     <div className="app">
-      <header className="top-bar">
+      <header className="top-bar" inert={Boolean(selected)}>
         <div className="title-row">
           <h1>リンク帳</h1>
           {ready && (
             <div className="bar-actions">
-              <button ref={searchButton} type="button" className="round-button" aria-label="検索" aria-expanded={searching}
+              <button type="button" className="round-button" aria-label="検索" aria-expanded={searching}
                 aria-controls={searching ? 'post-search' : undefined} onClick={() => {
                   if (searching) searchInput.current?.focus();
                   else setSearching(true);
@@ -573,11 +617,11 @@ function App() {
                 aria-busy={refreshing} disabled={refreshing} onClick={refresh}>
                 <span className="round-icon"><Icon name="refresh" /></span>
               </button>
-              <button ref={filterButton} type="button" className="round-button filter-button" aria-haspopup="dialog"
+              <button type="button" className="round-button filter-button" aria-haspopup="dialog"
                 aria-expanded={filterOpen} aria-label={filterCount ? `フィルター（${filterCount}個の条件を適用中）` : 'フィルター'}
-                onClick={() => {
+                onClick={(event) => {
                   searchInput.current?.blur();
-                  filterButton.current?.focus({ preventScroll: true });
+                  event.currentTarget.blur();
                   setFilterOpen(true);
                 }}>
                 <span className={`round-icon${filterCount ? ' active' : ''}`}><Icon name="filter" /></span>
@@ -596,7 +640,6 @@ function App() {
               <Icon name="search" />
               <input ref={searchInput} type="text" inputMode="search" enterKeyHint="search" autoFocus autoCapitalize="none" autoCorrect="off"
                 aria-label="投稿を検索" maxLength={200} value={searchText} onChange={(event) => setSearchText(event.target.value)}
-                onKeyDown={(event) => { if (event.key === 'Escape' && !event.nativeEvent.isComposing) closeSearch(); }}
                 placeholder={mock ? '例：蛇口の水を飲もうとする猫' : '検索'} />
               {searchText && (
                 <button type="button" className="clear-button" aria-label="検索語を消す" onClick={() => {
@@ -605,12 +648,12 @@ function App() {
                 }}><Icon name="close" /></button>
               )}
             </div>
-            <button type="button" className="text-button" onClick={closeSearch}>閉じる</button>
+            <button type="button" className="text-button" onClick={() => setSearching(false)}>閉じる</button>
           </form>
         )}
       </header>
 
-      <main className="page">
+      <main className="page" inert={Boolean(selected)}>
         {mode === 'checking' && <p className="empty" role="status">読み込み中…</p>}
         {mode === 'unavailable' && (
           <section className="panel">
@@ -632,22 +675,17 @@ function App() {
           </section>
         )}
         {ready && (
-          <section aria-labelledby="list-title" aria-busy={loading}>
-            <h2 id="list-title" className="visually-hidden">{filtered ? '検索結果' : '保存した投稿'}</h2>
+          <section aria-label={filtered ? '検索結果' : '保存した投稿'} aria-busy={loading}>
             {(filterCount > 0 || (!searching && query)) && (
               <div className="chips">
                 {!searching && query && (
-                  <button type="button" className="chip" aria-label={`検索語「${query}」を解除`} onClick={() => {
-                    clearSearch();
-                    searchButton.current?.focus();
-                  }}>
+                  <button type="button" className="chip" aria-label={`検索語「${query}」を解除`} onClick={clearSearch}>
                     <Icon name="search" /><span>{query}</span><Icon name="close" />
                   </button>
                 )}
                 {['platform', 'topic'].flatMap((group) => filters[group].map((option) => (
                   <button key={`${group}:${option}`} type="button" className="chip" aria-label={`${option}の条件を解除`} onClick={() => {
                     applyFilters({ ...filters, q: query, [group]: filters[group].filter((value) => value !== option) });
-                    filterButton.current?.focus();
                   }}>
                     {group === 'platform' && <PlatformIcon platform={option} />}
                     <span>{option}</span><Icon name="close" />
@@ -657,13 +695,18 @@ function App() {
             )}
             {mock && <p className="mock-note">テスト用の解析です。長押しで詳細、タップで元の投稿を開きます。</p>}
             {error && <p className="message" role="status">{error}</p>}
-            {items.length > 0 && (
-              <ul className="tile-grid">
-                {items.map((item) => (
-                  <li key={item.id}><PostTile item={item} onLongPress={(chosen, openingPointer) => setSelection({ id: chosen.id, openingPointer })} /></li>
+            {items.length > 0 && (filters.q ? (
+              <PostGrid items={items} onLongPress={openDetail} />
+            ) : (
+              <div className="post-groups">
+                {groupPostsByDate(items).map(({ key, label, items: posts }) => (
+                  <section key={key ?? 'undated'}>
+                    <h2 className="post-date">{key ? <time dateTime={key}>{label}</time> : label}</h2>
+                    <PostGrid items={posts} onLongPress={openDetail} />
+                  </section>
                 ))}
-              </ul>
-            )}
+              </div>
+            ))}
             {!items.length && !error && (
               <div className="empty" role="status">
                 {loading ? '読み込み中…' : filtered ? '条件に合う投稿がありません。' : 'SNSの共有メニューから投稿を保存すると、ここに表示されます。'}
@@ -678,7 +721,7 @@ function App() {
 
       {filterOpen && ready && (
         <FilterSheet filters={filters} query={query} token={token} platforms={platforms} topics={mock ? topics : []}
-          onClose={closeFilter} onApply={(selection) => {
+          onClose={() => setFilterOpen(false)} onApply={(selection) => {
             const changed = ['platform', 'topic'].some((group) => selection[group].length !== filters[group].length
               || selection[group].some((value) => !filters[group].includes(value)));
             if (query !== filters.q || changed) applyFilters({ q: query, ...selection });

@@ -3,7 +3,7 @@ import { networkInterfaces } from 'node:os';
 import { resolve } from 'node:path';
 import { createApp } from './app.js';
 import { createCloudStore, createMetadataEnqueuer } from './cloud.js';
-import { startPipeline } from './pipeline.js';
+import { buildDemoPosts, startPipeline } from './pipeline.js';
 import { createDemoStore, createSupabaseStore } from './store.js';
 import { createMetadataWorker } from './worker.js';
 
@@ -33,7 +33,10 @@ if (cloud || worker) {
   }
 } else if (demo) {
   const defaultFile = lan ? '.data/iphone-posts.json' : '.data/demo-posts.json';
-  store = createDemoStore({ file: resolve(process.env.DEMO_DATA_FILE || defaultFile) });
+  store = createDemoStore({
+    file: resolve(process.env.DEMO_DATA_FILE || defaultFile),
+    fixtures: lan ? [] : buildDemoPosts(),
+  });
   if (lan) {
     appToken = process.env.APP_TOKEN || randomBytes(16).toString('hex');
     saveToken = process.env.SAVE_TOKEN || randomBytes(16).toString('hex');
