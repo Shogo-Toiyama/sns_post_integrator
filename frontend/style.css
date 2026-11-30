@@ -292,7 +292,6 @@ button:disabled { opacity: 0.5; cursor: default; }
   bottom: auto;
   height: auto;
   aspect-ratio: 1;
-  object-fit: contain;
   transform: translateY(-50%);
 }
 .sheet-text { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; min-width: 0; }
