@@ -26,6 +26,9 @@ GEMMA_MODEL = os.environ.get("GEMMA_MODEL", "google/gemma-4-12B-it")
 GEMMA_GPU = os.environ.get("GEMMA_GPU", "L40S")
 WHISPER_MODEL = "deepdml/faster-whisper-large-v3-turbo-ct2"
 SCALEDOWN_SECONDS = 2  # shut down quickly so idle time costs nothing
+# Requests sent at the same time start separate containers (GPUs), up to this many each.
+# Modal Starter allows 10 GPUs at once in total.
+MAX_CONTAINERS = int(os.environ.get("MAX_CONTAINERS", "10"))
 CLIP_SECONDS = 30      # Gemma 4 reads video as 1 frame per second (max 60 s); 30 s pieces keep an A10 within memory
 FRAME_HEIGHT = 320     # frames are shrunk so the vision part stays small
 
@@ -85,7 +88,7 @@ whisper_image = (
     enable_memory_snapshot=True,
     experimental_options={"enable_gpu_snapshot": True},
     timeout=600,
-    max_containers=2,
+    max_containers=MAX_CONTAINERS,
 )
 class Whisper:
     @modal.enter(snap=True)
@@ -160,6 +163,7 @@ class Whisper:
             "language": lang,
             "language_probability": round(prob, 4),
             "segments": out,
+            "scene_seconds": scene_seconds,
             "processing_time_seconds": round(time.time() - start, 2),
         }
 
@@ -185,10 +189,10 @@ PROMPT = """この動画を分析して、次のJSONだけを出力してくだ�
   "topics": ["主なトピックやテーマ（日本語、最大5個）"],
   "on_screen_text": ["画面に映る文字（読めるもの）"],
   "scenes": [
-    {"start": 0, "end": 2, "description": "この区間で映っていること・起きていること（日本語、1文）"}
+    {"start": 0, "end": __N__, "description": "この区間で映っていること・起きていること（日本語、1文）"}
   ]
 }
-scenes は動画の最初から最後まで、約2秒ごとの区間で書いてください。start と end は動画内の秒数です。"""
+scenes は動画の最初から最後まで、約__N__秒ごとの区間で書いてください。start と end は動画内の秒数です。"""
 
 
 @app.cls(
@@ -197,7 +201,7 @@ scenes は動画の最初から最後まで、約2秒ごとの区間で書いて
     secrets=[token_secret],
     scaledown_window=SCALEDOWN_SECONDS,
     timeout=900,
-    max_containers=1,
+    max_containers=MAX_CONTAINERS,
 )
 class Gemma:
     @modal.enter()
@@ -283,11 +287,13 @@ class Gemma:
             return None
 
     @modal.fastapi_endpoint(method="POST")
-    async def analyze(self, request: Request, file: UploadFile = File(...), max_new_tokens: int = Form(1500)):
+    async def analyze(self, request: Request, file: UploadFile = File(...), max_new_tokens: int = Form(1500),
+                      scene_seconds: int = Form(5)):
         import tempfile
         import time
 
         check_token(request)
+        prompt = PROMPT.replace("__N__", str(min(15, max(2, scene_seconds))))
         start = time.time()
         data = await file.read()
         results = []
@@ -305,7 +311,7 @@ class Gemma:
                 offset = index * CLIP_SECONDS
                 clip = os.path.join(folder, f"clip{index}.mp4")
                 self._prepare_clip(src, clip, offset, CLIP_SECONDS)
-                run = self._run(clip, PROMPT, max_new_tokens)
+                run = self._run(clip, prompt, max_new_tokens)
                 run["offset"] = offset
                 run["parsed"] = self._parse(run["text"])
                 results.append(run)
@@ -317,5 +323,6 @@ class Gemma:
             "pieces": results,
             "model_load_seconds_at_startup": self.load_seconds,
             "peak_gpu_gb": round(self.torch.cuda.max_memory_allocated() / 1e9, 2),
+            "scene_seconds": scene_seconds,
             "processing_time_seconds": round(time.time() - start, 2),
         }

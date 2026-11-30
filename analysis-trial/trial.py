@@ -68,11 +68,11 @@ def call(url, token, path, **fields):
     return body
 
 
-def analyze(path, env):
+def analyze(path, env, skip_whisper=False, scene_seconds=5):
     with ThreadPoolExecutor(max_workers=2) as pool:
-        whisper = pool.submit(call, env['WHISPER_URL'], env['TRIAL_TOKEN'], path)
-        gemma = pool.submit(call, env['GEMMA_URL'], env['TRIAL_TOKEN'], path)
-        return {'file': Path(path).name, 'whisper': whisper.result(), 'gemma': gemma.result()}
+        whisper = None if skip_whisper else pool.submit(call, env['WHISPER_URL'], env['TRIAL_TOKEN'], path)
+        gemma = pool.submit(call, env['GEMMA_URL'], env['TRIAL_TOKEN'], path, scene_seconds=scene_seconds)
+        return {'file': Path(path).name, 'whisper': whisper.result() if whisper else {}, 'gemma': gemma.result()}
 
 
 def row(result):
@@ -96,8 +96,15 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('inputs', nargs='*')
     parser.add_argument('--url', action='append', default=[])
+    parser.add_argument('--gemma-url', help='use this Gemma endpoint instead of GEMMA_URL in .env')
+    parser.add_argument('--skip-whisper', action='store_true', help='send to Gemma only')
+    parser.add_argument('--concurrency', type=int, default=1, help='send this many videos at the same time')
+    parser.add_argument('--scene-seconds', type=int, default=5, help='scene description interval (2-15 s)')
+    parser.add_argument('--tag', default='', help='added to result file names (e.g. vllm)')
     args = parser.parse_args()
     env = load_env()
+    if args.gemma_url:
+        env['GEMMA_URL'] = args.gemma_url
 
     temp = tempfile.TemporaryDirectory()
     paths = []
@@ -109,21 +116,35 @@ def main():
         sys.exit('動画のファイル、フォルダ、または --url を指定してください。')
 
     (HERE / 'results').mkdir(exist_ok=True)
-    rows = []
-    for path in paths:
+    suffix = f'.{args.tag}' if args.tag else ''
+
+    def run(path):
         print(f'▶ {path.name} ...', flush=True)
-        result = analyze(path, env)
-        (HERE / 'results' / f'{path.stem}.json').write_text(json.dumps(result, ensure_ascii=False, indent=2))
+        result = analyze(path, env, args.skip_whisper, args.scene_seconds)
+        (HERE / 'results' / f'{path.stem}{suffix}.json').write_text(json.dumps(result, ensure_ascii=False, indent=2))
         for name in ('whisper', 'gemma'):
-            if 'error' in result[name]:
-                print(f'   {name} エラー: {result[name]["error"]}')
-        rows.append(row(result))
+            if 'error' in result.get(name, {}):
+                print(f'   {path.name} {name} エラー: {result[name]["error"]}')
+        return result
+
+    batch_started = time.time()
+    with ThreadPoolExecutor(max_workers=max(1, args.concurrency)) as pool:
+        results = list(pool.map(run, paths))
+    batch_seconds = time.time() - batch_started
+    rows = [row(r) for r in results]
 
     header = ['file', 'length', 'whisper(処理/全体s)', 'gemma(処理/全体s)', 'GPU GB', 'JSON解析', '費用目安', '言語']
     widths = [max(len(str(r[i])) for r in [header] + rows) for i in range(len(header))]
     print()
     for r in [header] + rows:
         print('  '.join(str(c).ljust(w) for c, w in zip(r, widths)))
+    gpu = next((r['gemma'].get('gpu') for r in results if r['gemma'].get('gpu')), 'A10')
+    gemma_total = sum(1 for r in results if 'error' not in r['gemma'])
+    if gemma_total:
+        gemma_cost = batch_seconds * GPU_PRICE.get(gpu, 1.10) / 3600
+        print(f'\nGemma {gpu}: 全体 {batch_seconds:.0f}秒で{gemma_total}本（同時{args.concurrency}本）'
+              f' → 1本あたり {batch_seconds / gemma_total:.0f}秒、約${gemma_cost / gemma_total:.4f}'
+              f'（起動を含む。GPU料金だけの概算）')
     print('\n"処理"はモデルの実行時間、"全体"は起動待ちを含む待ち時間です。差が起動時間の目安です。')
     print('結果の中身は analysis-trial/results/*.json にあります。')
 

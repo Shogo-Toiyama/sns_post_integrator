@@ -14,3 +14,6 @@ analysis-trial/results/
 analysis-trial/.env
 __pycache__/
 *.pyc
+video-analyzer/.env
+video-analyzer/results/
+video-analyzer/videos/
