@@ -300,3 +300,14 @@ test('lists posts that still need video analysis and records the outcome', async
   assert.equal(saved[threads.id], 'no_video');
   assert.equal(saved[tiktok.id], 'done');
 });
+
+test('posts saved before their site was supported get its name from the URL', async (t) => {
+  const rows = [
+    { id: 1, platform: 'ウェブ', hostname: 'truthsocial.com', url: 'https://truthsocial.com/@a/1', created_at: '2026-01-01T00:00:00Z' },
+    { id: 2, platform: 'ウェブ', hostname: 'example.test', url: 'https://example.test/a', created_at: '2026-01-02T00:00:00Z' },
+  ];
+  const base = await startApp(t, { store: { catalog: async () => rows } });
+  const body = await (await fetch(`${base}/api/items`)).json();
+  assert.deepEqual(body.items.map((item) => [item.id, item.platform]), [[2, 'ウェブ'], [1, 'Truth Social']]);
+  assert.deepEqual(body.platforms, ['Truth Social', 'ウェブ']);
+});

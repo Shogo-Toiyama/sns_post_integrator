@@ -1,7 +1,7 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
-import { searchCatalog } from './catalog.js';
+import { platformOf, searchCatalog } from './catalog.js';
 import { isAvatarUrl } from './metadata.js';
 import { platformFor } from './pipeline.js';
 import { CATEGORIES } from './topics.js';
@@ -218,12 +218,12 @@ export function createApp({ store, appToken, saveToken, workerToken, enqueueMeta
           // over, so the analyzer uses a video frame only when no real thumbnail could be stored.
           const items = (await store.catalog())
             .filter((item) => item.processing_status !== 'pending' && !item.analyzed_at && !needsEnrichment(item)
-              && VIDEO_PLATFORMS.has(item.platform ?? platformFor(item.hostname)))
+              && VIDEO_PLATFORMS.has(platformOf(item)))
             .slice(0, ANALYSIS_BATCH)
             .map((item) => ({
               id: item.id,
               url: item.url,
-              platform: item.platform ?? platformFor(item.hostname),
+              platform: platformOf(item),
               has_thumbnail: hasOwnThumbnail(item),
               // Threads videos are fetched from these URLs (yt-dlp cannot read Threads).
               videos: (Array.isArray(item.media) ? item.media : [])
@@ -242,7 +242,7 @@ export function createApp({ store, appToken, saveToken, workerToken, enqueueMeta
             .map(({ item, own, external }) => ({
               id: item.id,
               url: item.url,
-              platform: item.platform ?? platformFor(item.hostname),
+              platform: platformOf(item),
               shared_text: item.shared_text,
               has_title: Boolean(item.title),
               has_thumbnail: own,

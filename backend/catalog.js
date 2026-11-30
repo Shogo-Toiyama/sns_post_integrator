@@ -1,13 +1,18 @@
 import { mockEmbedding, normalizeText, platformFor } from './pipeline.js';
 import { TOPIC_GROUPS, categoriesOf, groupsOf } from './topics.js';
 
+// A post saved before its site was supported was stored as "ウェブ"; look at its URL again.
+export function platformOf(item) {
+  return item.platform && item.platform !== 'ウェブ' ? item.platform : platformFor(item.hostname ?? '');
+}
+
 export function searchCatalog(rows, { query, platforms, topics }) {
   const normalized = normalizeText(query);
   const vector = mockEmbedding(normalized);
   const terms = normalized.split(/\s+/u);
   const entries = rows.map((row) => ({
     ...row,
-    platform: row.platform ?? platformFor(row.hostname),
+    platform: platformOf(row),
     processing_status: row.processing_status ?? 'pending',
     topic_groups: groupsOf(row),
   }));

@@ -6,6 +6,7 @@ import instagramIcon from './icons/instagram.svg?no-inline';
 import linkedinIcon from './icons/linkedin.svg?no-inline';
 import threadsIcon from './icons/threads.svg?no-inline';
 import tiktokIcon from './icons/tiktok.svg?no-inline';
+import truthSocialIcon from './icons/truthsocial.svg?no-inline';
 import xIcon from './icons/x.svg?no-inline';
 import youtubeIcon from './icons/youtube.svg?no-inline';
 import './style.css';
@@ -18,7 +19,7 @@ const emptySelection = { platform: [], topic: [] };
 const emptyFilters = { q: '', ...emptySelection };
 const platformIcons = new Map([
   ['Facebook', facebookIcon], ['Instagram', instagramIcon], ['LinkedIn', linkedinIcon],
-  ['Threads', threadsIcon], ['TikTok', tiktokIcon], ['X', xIcon], ['YouTube', youtubeIcon],
+  ['Threads', threadsIcon], ['TikTok', tiktokIcon], ['Truth Social', truthSocialIcon], ['X', xIcon], ['YouTube', youtubeIcon],
 ]);
 const LONG_PRESS_MS = 450;
 const MOVE_TOLERANCE = 10;
