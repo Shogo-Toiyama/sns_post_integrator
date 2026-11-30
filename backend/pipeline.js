@@ -8,6 +8,7 @@ const sources = [
   ['TikTok', ['tiktok.com']],
   ['Facebook', ['facebook.com', 'fb.watch']],
   ['LinkedIn', ['linkedin.com', 'lnkd.in']],
+  ['Truth Social', ['truthsocial.com']],
 ];
 
 const samples = [

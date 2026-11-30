@@ -50,6 +50,18 @@ class EnrichTests(unittest.TestCase):
         self.assertEqual([c[:2] for c in fake.calls], [
             ('PUT', f"/api/worker/items/{'a' * 64}/thumbnail"), ('POST', f"/api/worker/items/{'a' * 64}")])
 
+    def test_linkedin_thumbnail_is_copied_before_it_expires(self):
+        # LinkedIn image URLs are signed and expire, so they are saved like the other sites.
+        fake = Fake(error=AssertionError('yt-dlp must not be needed'))
+        fake.install()
+        self.addCleanup(fake.restore)
+        enrich.process(item(url='https://www.linkedin.com/posts/a_b-activity-1-x', has_title=True,
+                            thumbnail_url='https://media.licdn.com/dms/image/v2/D/feedshare/0?e=1&t=x'), {})
+        self.assertEqual([c[:2] for c in fake.calls], [
+            ('PUT', f"/api/worker/items/{'a' * 64}/thumbnail"), ('POST', f"/api/worker/items/{'a' * 64}")])
+        self.assertTrue(enrich.allowed('https://lnkd.in/abc'))
+        self.assertFalse(enrich.image_allowed('https://static.licdn.com/aero-v1/sc/h/c45fy346jw096z9pbphyyhdz7'))
+
     def test_failed_copy_falls_back_to_yt_dlp_and_unknown_image_hosts_are_ignored(self):
         fake = Fake({'title': 't', 'thumbnail': 'https://x/new.jpg'})
         fake.install()

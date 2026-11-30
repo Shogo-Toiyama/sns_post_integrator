@@ -23,7 +23,7 @@ MAX_UPLOAD = 650_000  # the server accepts up to 700,000 bytes
 # saved link from making this machine contact other devices on the home network.
 ALLOWED_HOSTS = (
     'youtube.com', 'youtu.be', 'tiktok.com', 'instagram.com', 'x.com', 'twitter.com',
-    'facebook.com', 'fb.watch', 'threads.net', 'threads.com',
+    'facebook.com', 'fb.watch', 'threads.net', 'threads.com', 'linkedin.com', 'lnkd.in',
 )
 USER_AGENT = 'sns-home-worker/1.0'
 # Image hosts whose thumbnail URLs the cloud service already saw; a URL from anywhere else is not fetched.
@@ -90,6 +90,8 @@ def download_image(url):
 def image_allowed(url):
     parsed = urlparse(url)
     host = (parsed.hostname or '').lower()
+    if host == 'static.licdn.com':  # LinkedIn site assets, such as the "Posted on LinkedIn" placeholder
+        return False
     return parsed.scheme == 'https' and any(host == d or host.endswith('.' + d) for d in IMAGE_HOSTS)
 
 

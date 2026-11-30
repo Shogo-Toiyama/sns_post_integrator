@@ -132,7 +132,10 @@ test('Threads photo posts use the post image, not the author avatar', async () =
 
   assert.deepEqual(await fetchPostMetadata({ url: 'https://www.threads.com/share/abc' }, {
     fetcher: fetcher(`<img src="${avatar}"><img src="https://static.cdninstagram.com/rsrc.php/x.webp"><img src="${photo}">`),
-  }), { title: '余計な お世話だったかな', summary: '余計な\nお世話だったかな', thumbnail: photo });
+  }), {
+    title: '余計な お世話だったかな', summary: '余計な\nお世話だったかな', thumbnail: photo,
+    media: [{ type: 'image', url: photo, source: 'attachment' }],
+  });
   assert.ok(requested.includes('/@user/post/DgU1/embed'));
 
   // The image may sit in a CSS background (link preview card) instead of an <img>.
@@ -145,4 +148,116 @@ test('Threads photo posts use the post image, not the author avatar', async () =
     fetcher: fetcher(`<img src="${avatar}">`),
   });
   assert.equal(textOnly.thumbnail, undefined);
+});
+
+test('Threads posts keep every attachment in post order', async () => {
+  const cdn = 'https://scontent-sjc3-1.cdninstagram.com';
+  const avatar = `${cdn}/v/t51.82787-19/avatar.jpg?a=1`;
+  const photo = (n) => `${cdn}/v/t51.82787-15/photo${n}.webp?x=${n}&amp;y=1`;
+  const video = (n) => `${cdn}/o1/v/t16/f2/m84/clip${n}.mp4?v=${n}&amp;w=1`;
+  const decoded = (url) => url.replace(/&amp;/g, '&');
+  const slot = (inner) => `<div class="MediaScrollImageContainer">${inner}</div>`;
+  const embedFor = (body) => `<html><body><div class="Header"><img class="img" src="${avatar}"></div>
+    <div class="BodyContainerNoThreadLine">${body}</div></body></html>`;
+  const fetcher = (embed, ogImage = avatar) => async (url) => {
+    if (url.pathname.endsWith('/embed')) return new Response(embed, { headers: { 'content-type': 'text/html' } });
+    return new Response(`<meta property="og:description" content="本文">
+      <meta property="og:image" content="${ogImage}">`, { headers: { 'content-type': 'text/html' } });
+  };
+  const get = (embed, ogImage) => fetchPostMetadata({ url: 'https://www.threads.com/@user/post/DdX1' }, { fetcher: fetcher(embed, ogImage) });
+
+  // A carousel mixes photos and videos; all of them are kept, in order.
+  const carousel = await get(embedFor(`<div class="MediaScrollContainerFull MediaScrollContainer"><div class="MediaContainer">
+    ${slot(`<img class="img" src="${photo(1)}">`)}${slot(`<img class="img" src="${photo(2)}">`)}
+    ${slot(`<video controls="1"><source src="${video(1)}" /></video>`)}
+    ${slot(`<img class="img" src="${photo(3)}">`)}${slot(`<video controls="1"><source src="${video(2)}" /></video>`)}
+    ${slot('<img class="img" src="https://evil.test/v/t51.1-15/x.jpg">')}${slot('<video><source src="https://evil.test/a.mp4"></video>')}
+  </div></div>`));
+  assert.deepEqual(carousel.media, [
+    { type: 'image', url: decoded(photo(1)), source: 'attachment' },
+    { type: 'image', url: decoded(photo(2)), source: 'attachment' },
+    { type: 'video', url: decoded(video(1)), source: 'attachment' },
+    { type: 'image', url: decoded(photo(3)), source: 'attachment' },
+    { type: 'video', url: decoded(video(2)), source: 'attachment' },
+  ]);
+  assert.equal(carousel.thumbnail, decoded(photo(1)));
+
+  // A lone video has no poster in the embed; the post page's og:image is its cover.
+  const cover = `${cdn}/v/t51.71878-15/cover.jpg?c=1`;
+  const solo = await get(embedFor(`<div class="SoloMediaContainer"><div class="SingleInnerMediaContainerVideo">
+    <video controls="1"><source src="${video(3)}" /></video></div></div>`), cover);
+  assert.deepEqual(solo.media, [{ type: 'video', url: decoded(video(3)), poster: cover, source: 'attachment' }]);
+  assert.equal(solo.thumbnail, cover);
+
+  // A link card's image is marked as a preview, and its favicon is skipped.
+  const card = `${cdn}/v/t51.2885-15/card.jpg?k=1`;
+  const link = await get(embedFor(`<div class="LinkAttachmentOuterContainer"><a href="https://example.com/">
+    <div class="LinkAttachmentImage" style="background-image: url(${card})"></div>
+    <div class="LinkAttachmentFaviconIcon"><img class="img" src="${cdn}/v/t51.2885-15/favicon.png"></div></a></div>`));
+  assert.deepEqual(link.media, [{ type: 'image', url: card, source: 'link_preview' }]);
+  assert.equal(link.thumbnail, card);
+});
+
+test('Truth Social posts read the public status API', async () => {
+  const assets = 'https://static-assets-1.truthsocial.com/tmtg:prime-ts-assets';
+  const requested = [];
+  const status = {
+    id: '117702573890047408',
+    content: '<p>First line<br>second line</p><p>Next paragraph</p>',
+    account: { display_name: 'Someone', username: 'someone' },
+    media_attachments: [
+      { type: 'video', url: `${assets}/media_attachments/files/1/original/a.mp4`,
+        preview_url: `${assets}/media_attachments/files/1/small/a.png`, meta: { original: { duration: 1044.2 } } },
+      { type: 'image', url: `${assets}/media_attachments/files/2/original/b.jpg` },
+      { type: 'image', url: `${assets}/accounts/avatars/1/original/me.jpg` },
+      { type: 'video', url: 'https://evil.test/media_attachments/c.mp4' },
+    ],
+  };
+  const fetcher = (response) => async (url) => {
+    requested.push(url.href);
+    return response();
+  };
+  const result = await fetchPostMetadata({ url: 'https://truthsocial.com/@someone/117702573890047408' }, {
+    fetcher: fetcher(() => Response.json(status)),
+  });
+  assert.equal(requested.at(-1), 'https://truthsocial.com/api/v1/statuses/117702573890047408');
+  assert.deepEqual(result, {
+    title: 'First line second line Next paragraph',
+    summary: 'First line\nsecond line\n\nNext paragraph',
+    thumbnail: `${assets}/media_attachments/files/2/original/b.jpg`,
+    media: [
+      { type: 'video', url: `${assets}/media_attachments/files/1/original/a.mp4`,
+        poster: `${assets}/media_attachments/files/1/small/a.png`, duration: 1044.2, source: 'attachment' },
+      { type: 'image', url: `${assets}/media_attachments/files/2/original/b.jpg`, source: 'attachment' },
+    ],
+  });
+
+  // "/posts/<id>" links work too, and a blocked API (Cloudflare 403) just gives nothing.
+  assert.deepEqual(await fetchPostMetadata({ url: 'https://truthsocial.com/@someone/posts/117702573890047408' }, {
+    fetcher: fetcher(() => new Response('Attention Required!', { status: 403, headers: { 'content-type': 'text/html' } })),
+  }), {});
+  assert.equal(requested.at(-1), 'https://truthsocial.com/api/v1/statuses/117702573890047408');
+
+  // A profile link or a mismatched id is not treated as the post.
+  const before = requested.length;
+  assert.deepEqual(await fetchPostMetadata({ url: 'https://truthsocial.com/@someone' }, { fetcher: fetcher(() => Response.json(status)) }), {});
+  assert.equal(requested.length, before);
+  assert.deepEqual(await fetchPostMetadata({ url: 'https://truthsocial.com/@someone/123' }, { fetcher: fetcher(() => Response.json(status)) }), {});
+});
+
+test('LinkedIn posts use the image in structured data, not the placeholder', async () => {
+  const placeholder = 'https://static.licdn.com/aero-v1/sc/h/c45fy346jw096z9pbphyyhdz7';
+  const cover = 'https://media.licdn.com/dms/image/v2/D56/videocover-high/B56/0/1795?e=2147483647&v=beta&t=x';
+  const logo = 'https://media.licdn.com/dms/image/v2/D56/company-logo_100_100/0/1?e=1&t=y';
+  const page = (ld) => async () => new Response(`<meta property="og:title" content="Robot | Moonpreneur Inc">
+    <meta property="og:image" content="${placeholder}">
+    <script type="application/ld+json">${JSON.stringify(ld)}</script>`, { headers: { 'content-type': 'text/html' } });
+  const get = (ld) => fetchPostMetadata({ url: 'https://www.linkedin.com/posts/a-ugcPost-1-x/' }, { fetcher: page(ld) });
+
+  const video = await get({ '@type': 'VideoObject', creator: { image: { url: logo } }, thumbnailUrl: cover });
+  assert.equal(video.thumbnail, cover);
+  // An image post, possibly with several images: the first one is the thumbnail.
+  assert.equal((await get({ '@graph': [{ '@type': 'SocialMediaPosting', image: [{ url: cover }, { url: logo }] }] })).thumbnail, cover);
+  // Without any post image, better none than the "Posted on LinkedIn" placeholder or the author logo.
+  assert.equal((await get({ '@type': 'SocialMediaPosting', author: { image: logo } })).thumbnail, undefined);
 });

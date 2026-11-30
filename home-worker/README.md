@@ -24,7 +24,7 @@ docker compose logs -f      # "started; checking every 300 seconds" と出れば
 - 対象は、取得が終わっていて、タイトルかサムネイルが足りない投稿です。
 - すでにあるタイトルやサムネイルは上書きしません。
 - 失敗した投稿は3回まで試し、それでも取れなければ諦めます（別の投稿を待たせないため）。
-- 許可したサイト（YouTube、TikTok、Instagram、X、Facebook、Threads）のhttpsリンクだけを処理します。それ以外は触りません。
+- 許可したサイト（YouTube、TikTok、Instagram、X、Facebook、Threads、LinkedIn）のhttpsリンクだけを処理します。それ以外は触りません。
 - 画像は縮小してJPEGにして、SNSリンク帳に保存します（SNS側の画像URLは期限切れになるため）。
 
 ## 運用
