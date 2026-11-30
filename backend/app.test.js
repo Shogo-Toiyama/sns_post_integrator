@@ -97,6 +97,30 @@ test('persists the received URL, analyzes it in the background, and finds it by 
   assert.deepEqual((await (await fetch(`${base}/api/items?${query}`, options)).json()).items, []);
 });
 
+test('combines multiple apps and topics with search and counts matching posts before pagination', async (t) => {
+  const rows = [
+    ['YouTube', '動物', '限定動画'],
+    ['Instagram', '旅行', '限定配信'],
+    ['Instagram', '料理', '限定レシピ'],
+    ['TikTok', '動物', '限定クリップ'],
+    ['YouTube', '旅行', '通常の投稿'],
+  ].map(([platform, topic, title], id) => ({
+    id, platform, topic, title, created_at: '2026-01-01T00:00:00Z',
+  }));
+  const base = await startApp(t, { store: { catalog: async () => rows } });
+  const query = new URLSearchParams([
+    ['q', '限定'], ['platform', 'YouTube'], ['platform', 'Instagram'], ['topic', '動物'], ['topic', '旅行'],
+  ]);
+
+  const response = await fetch(`${base}/api/items?${query}`);
+  assert.deepEqual((await response.json()).items.map(({ id }) => id), [0, 1]);
+
+  query.set('offset', '30');
+  assert.deepEqual((await (await fetch(`${base}/api/items?${query}`)).json()).items, []);
+  query.set('count', '1');
+  assert.deepEqual(await (await fetch(`${base}/api/items?${query}`)).json(), { total: 2 });
+});
+
 test('deletes a saved post with the app token only', async (t) => {
   const base = await startApp(t, { appToken: 'app-token', saveToken: 'shortcut-token' });
   assert.equal((await save(base, 'https://example.test/a', 'shortcut-token')).status, 201);

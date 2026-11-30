@@ -1,6 +1,6 @@
 import { mockEmbedding, normalizeText, platformFor } from './pipeline.js';
 
-export function searchCatalog(rows, { query, platform, topic }) {
+export function searchCatalog(rows, { query, platforms, topics }) {
   const normalized = normalizeText(query);
   const vector = mockEmbedding(normalized);
   const terms = normalized.split(/\s+/u);
@@ -11,7 +11,7 @@ export function searchCatalog(rows, { query, platform, topic }) {
   }));
 
   const results = entries
-    .filter((item) => (!platform || item.platform === platform) && (!topic || item.topic === topic))
+    .filter((item) => (!platforms.length || platforms.includes(item.platform)) && (!topics.length || topics.includes(item.topic)))
     .map((item) => {
       const { embedding, ...post } = item;
       if (!normalized) return { post, score: 0 };

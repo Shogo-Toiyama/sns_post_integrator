@@ -11,6 +11,7 @@ const contentTypes = {
   js: 'text/javascript; charset=utf-8',
   css: 'text/css; charset=utf-8',
   jpg: 'image/jpeg',
+  svg: 'image/svg+xml',
 };
 
 const PAGE_SIZE = 30;
@@ -34,7 +35,7 @@ function json(response, status, body) {
 
 async function serveFrontend(path, request, response) {
   const entry = path === '/';
-  const asset = /^(?:\/assets\/[\w.-]+\.(js|css)|\/thumbnails\/[a-z]+\.(jpg))$/.exec(path);
+  const asset = /^(?:\/assets\/[\w.-]+\.(js|css|svg)|\/thumbnails\/[a-z]+\.(jpg))$/.exec(path);
   if ((!entry && !asset) || !['GET', 'HEAD'].includes(request.method)) return false;
 
   let body;
@@ -238,9 +239,13 @@ export function createApp({ store, appToken, saveToken, workerToken, enqueueMeta
       if (query.length > 200) throw new RequestError(400, '検索語は200文字まで入力できます。');
       const { posts, platforms, topics } = searchCatalog(await store.catalog(), {
         query,
-        platform: target.searchParams.get('platform'),
-        topic: target.searchParams.get('topic'),
+        platforms: target.searchParams.getAll('platform').filter(Boolean),
+        topics: target.searchParams.getAll('topic').filter(Boolean),
       });
+      if (target.searchParams.get('count') === '1') {
+        json(response, 200, { total: posts.length });
+        return;
+      }
       json(response, 200, {
         items: posts.slice(offset, offset + PAGE_SIZE),
         nextOffset: posts.length - offset > PAGE_SIZE ? offset + PAGE_SIZE : null,
