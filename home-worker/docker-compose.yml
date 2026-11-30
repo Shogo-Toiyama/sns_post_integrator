@@ -4,7 +4,9 @@ services:
     restart: unless-stopped
     env_file: .env
     volumes:
-      - ./data:/data
+      - ./data:/data  # also holds the temporary video files (data/work), deleted after each analysis
+      # Prompts for video analysis, read on every run: edit them and `git pull`, no rebuild needed.
+      - ../video-analyzer/prompts:/prompts:ro
     read_only: true
     tmpfs:
       - /tmp

@@ -261,3 +261,42 @@ test('worker routes are off without a worker token and list only unfinished post
   await store.update(third.id, { enriched_at: 'now' });
   assert.deepEqual((await (await fetch(`${base}/api/worker/pending`, { headers })).json()).items, []);
 });
+
+test('lists posts that still need video analysis and records the outcome', async (t) => {
+  const store = createDemoStore();
+  const base = await startApp(t, { store, appToken: 'app-token', saveToken: 'shortcut-token', workerToken: 'worker-token' });
+  await save(base, 'https://www.tiktok.com/@a/video/1', 'shortcut-token');
+  await save(base, 'https://www.threads.com/@a/post/2', 'shortcut-token');
+  await save(base, 'https://example.test/article', 'shortcut-token');
+  await save(base, 'https://www.tiktok.com/@a/video/4', 'shortcut-token');
+  const [fourth, , threads, tiktok] = await store.catalog();
+  await store.update(tiktok.id, { processing_status: 'ready', title: 't', thumbnail: '/api/thumbs/' + 'a'.repeat(32) });
+  await store.update(threads.id, {
+    processing_status: 'ready',
+    thumbnail: 'https://x.cdninstagram.com/v/t51.82787-15/cover.jpg',
+    media: [{ type: 'image', url: 'https://x.cdninstagram.com/a.jpg' }, { type: 'video', url: 'https://x.cdninstagram.com/b.mp4' }],
+  });
+  const headers = { Authorization: 'Bearer worker-token' };
+  const pending = async () => (await (await fetch(`${base}/api/worker/analysis-pending`, { headers })).json()).items;
+  assert.equal((await fetch(`${base}/api/worker/analysis-pending`, { headers: { Authorization: 'Bearer app-token' } })).status, 401);
+
+  // Not offered: a post whose page is still being read, a site without videos, and a post whose
+  // thumbnail the worker has not copied yet (a video frame is only a fallback).
+  assert.deepEqual((await pending()).map((item) => item.id), [tiktok.id]);
+  await store.update(threads.id, { enriched_at: 'now' }); // the copy failed for good
+  assert.deepEqual((await pending()).map((item) => [item.id, item.has_thumbnail, item.videos]), [
+    [threads.id, false, ['https://x.cdninstagram.com/b.mp4']],
+    [tiktok.id, true, []],
+  ]);
+  assert.equal(fourth.processing_status, 'pending');
+
+  const mark = (id, body) => fetch(`${base}/api/worker/items/${id}/analysis`, {
+    method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  });
+  assert.equal((await mark(threads.id, { status: 'no_video' })).status, 200);
+  assert.equal((await mark(tiktok.id, { video_summary: '猫が跳ねる', topics: ['動物・ペット'] })).status, 200);
+  assert.deepEqual(await pending(), []);
+  const saved = Object.fromEntries((await store.catalog()).map((item) => [item.id, item.analysis_status]));
+  assert.equal(saved[threads.id], 'no_video');
+  assert.equal(saved[tiktok.id], 'done');
+});

@@ -53,6 +53,7 @@ const iconPaths = {
   open: <path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5" />,
   copy: <><rect x="9" y="9" width="11" height="11" rx="2" /><path d="M5 15V6a2 2 0 0 1 2-2h8" /></>,
   trash: <path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3" />,
+  chevron: <path d="M9 6l6 6-6 6" />,
 };
 
 function Icon({ name }) {
@@ -340,9 +341,41 @@ function DetailSheet({ item, openingPointer, onClose, onDelete }) {
             </div>
           )}
           {failed && <p className="sheet-error" role="status">削除できませんでした。時間をおいてもう一度お試しください。</p>}
+          <VideoAnalysis item={item} />
         </div>
       </section>
     </div>
+  );
+}
+
+// What the video analyzer found: the topic groups (as in the filter), the detailed categories and the summary.
+function VideoAnalysis({ item }) {
+  const groups = item.topic_groups ?? [];
+  const categories = item.topics ?? [];
+  if (!item.video_summary && !groups.length) return null;
+  return (
+    <details className="analysis">
+      <summary className="analysis-toggle">
+        <span>動画の内容</span><Icon name="chevron" />
+      </summary>
+      <div className="analysis-body">
+        {groups.length > 0 && (
+          <section>
+            <h3>トピック</h3>
+            <div className="analysis-topics">
+              {groups.map((group) => <span key={group} className="topic-chip">{group}</span>)}
+            </div>
+            {categories.length > 0 && <p className="analysis-categories">{categories.join(' · ')}</p>}
+          </section>
+        )}
+        {item.video_summary && (
+          <section>
+            <h3>サマリー</h3>
+            <p className="analysis-summary">{item.video_summary}</p>
+          </section>
+        )}
+      </div>
+    </details>
   );
 }
 

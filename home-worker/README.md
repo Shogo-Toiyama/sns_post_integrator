@@ -1,7 +1,9 @@
-# 家のサーバー用：タイトルとサムネイルの補完
+# 家のサーバー用：タイトル・サムネイルの補完と、動画の解析
 
-クラウド側で取れなかったタイトルとサムネイルを、yt-dlp で補います（動画本体はダウンロードしません）。
-`/api/worker/pending` を一定間隔で確認し、足りないものだけを埋めます。
+1つのコンテナで、一定間隔ごとに次の2つを行います。
+
+- **補完**（`enrich.py`）：クラウド側で取れなかったタイトルとサムネイルを、yt-dlp で補います（動画本体はダウンロードしません）。
+- **動画の解析**（`analyze.py`）：保存した動画をダウンロードし、Modal の Whisper と Gemma で、サマリー・画面の文字・文字起こし・トピックを作って保存します。動画はすぐ削除します。
 
 ## 準備（家のサーバー）
 
@@ -13,10 +15,11 @@ mkdir data          # 実行ユーザーが uid 1000 でない場合は chown 10
 ```
 
 `.env` の `WORKER_TOKEN` に、サーバー側と同じ値（空白・改行なし）を入れます。
+動画の解析も行うときは、`ANALYZER_TOKEN`・`WHISPER_URL`・`GEMMA_URL` に、開発機の `video-analyzer/.env` と同じ値を入れます（空なら解析しません）。
 
 ```sh
 docker compose up -d --build
-docker compose logs -f      # "started; checking every 300 seconds" と出れば動作中
+docker compose logs -f      # "started; checking every 300 seconds; video analysis on" と出れば動作中
 ```
 
 ## 動作のしかた
@@ -24,8 +27,18 @@ docker compose logs -f      # "started; checking every 300 seconds" と出れば
 - 対象は、取得が終わっていて、タイトルかサムネイルが足りない投稿です。
 - すでにあるタイトルやサムネイルは上書きしません。
 - 失敗した投稿は3回まで試し、それでも取れなければ諦めます（別の投稿を待たせないため）。
-- 許可したサイト（YouTube、TikTok、Instagram、X、Facebook、Threads、LinkedIn）のhttpsリンクだけを処理します。それ以外は触りません。
+- 許可したサイト（YouTube、TikTok、Instagram、X、Facebook、Threads、LinkedIn、Truth Social）のhttpsリンクだけを処理します。それ以外は触りません。
 - 画像は縮小してJPEGにして、SNSリンク帳に保存します（SNS側の画像URLは期限切れになるため）。
+
+### 動画の解析
+
+- 対象は、動画が載っていそうなサイト（YouTube、TikTok、Instagram、X、Facebook、Threads、LinkedIn、Truth Social）の、まだ解析していない投稿です。過去の投稿も含め、新しい順に1回5本ずつ処理し、残りがあれば10秒後に続けます。
+- 動画は 720p 以下で取得します（Threads は yt-dlp 非対応のため、クラウド側が記録した動画の URL から直接）。`data/work/` に一時保存し、処理が終わればすぐ消します。
+- ffmpeg で、フレーム（30秒以下は1秒に1枚、それより長い動画は全体から30枚）と、最初の10分の音声を切り出します。Modal へは動画ではなく、これだけを送ります。
+- 1段目：Whisper（音声）と Gemma（フレーム＋`prompts/scan.md`）を同時に。2段目：Gemma に文章だけで、`prompts/categories.txt` からトピックを1〜3個選ばせます（`prompts/topics.md`）。
+- 自前のサムネイルがない投稿には、動画の真ん中のフレームをサムネイルとして保存します。
+- 動画がない投稿（写真・文章だけ）は「動画なし」、3回失敗した投稿は「失敗」として記録し、二度と取り直しません。
+- プロンプトは `../video-analyzer/prompts` を読み取り専用で読み込み、毎回読み直します。直したら `git pull` だけで反映され、再ビルドは要りません。
 
 ## 運用
 
@@ -43,5 +56,5 @@ docker compose logs -f      # "started; checking every 300 seconds" と出れば
 ## テスト（開発機）
 
 ```sh
-pip install Pillow yt-dlp && PYTHONPATH=. python -m unittest test_enrich
+pip install Pillow yt-dlp && PYTHONPATH=. python -m unittest test_enrich test_analyze
 ```

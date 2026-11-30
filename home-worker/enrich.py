@@ -1,7 +1,8 @@
 """Fill in titles and thumbnails that the cloud service could not fetch.
 
 Runs on a home server (home IP addresses are blocked far less often than cloud ones).
-It only reads metadata with yt-dlp; it never downloads videos.
+This file only reads metadata with yt-dlp. Video analysis (which does download videos,
+then deletes them) is in analyze.py and runs in the same loop when it is configured.
 """
 import io
 import json
@@ -23,7 +24,7 @@ MAX_UPLOAD = 650_000  # the server accepts up to 700,000 bytes
 # saved link from making this machine contact other devices on the home network.
 ALLOWED_HOSTS = (
     'youtube.com', 'youtu.be', 'tiktok.com', 'instagram.com', 'x.com', 'twitter.com',
-    'facebook.com', 'fb.watch', 'threads.net', 'threads.com', 'linkedin.com', 'lnkd.in',
+    'facebook.com', 'fb.watch', 'threads.net', 'threads.com', 'linkedin.com', 'lnkd.in', 'truthsocial.com',
 )
 USER_AGENT = 'sns-home-worker/1.0'
 # Image hosts whose thumbnail URLs the cloud service already saw; a URL from anywhere else is not fetched.
@@ -123,19 +124,19 @@ def clean(value, size):
     return value.strip()[:size] if isinstance(value, str) and value.strip() else None
 
 
-def load_attempts():
+def load_attempts(path=STATE_FILE):
     try:
-        with open(STATE_FILE) as handle:
+        with open(path) as handle:
             return json.load(handle)
     except (OSError, ValueError):
         return {}
 
 
-def save_attempts(attempts):
-    temporary = STATE_FILE + '.tmp'
+def save_attempts(attempts, path=STATE_FILE):
+    temporary = path + '.tmp'
     with open(temporary, 'w') as handle:
         json.dump(attempts, handle)
-    os.replace(temporary, STATE_FILE)
+    os.replace(temporary, path)
 
 
 def process(item, attempts):
@@ -200,13 +201,20 @@ def run_once():
 def main():
     if not API_URL or not WORKER_TOKEN:
         sys.exit('API_URL と WORKER_TOKEN を設定してください。')
-    log('started; checking every', INTERVAL, 'seconds')
+    import analyze  # here, not at the top: analyze imports this module
+    log('started; checking every', INTERVAL, 'seconds;',
+        'video analysis on' if analyze.enabled() else 'video analysis off (set ANALYZER_TOKEN, WHISPER_URL, GEMMA_URL)')
     while True:
+        busy = False
         try:
             busy = run_once() >= 10
         except Exception as error:
             log('check failed:', type(error).__name__, str(error)[:200])
-            busy = False
+        try:
+            # The server lists up to 5 posts at a time; come back soon while older posts remain.
+            busy = analyze.run_once() or busy
+        except Exception as error:
+            log('analysis check failed:', type(error).__name__, str(error)[:200])
         time.sleep(10 if busy else INTERVAL)
 
 

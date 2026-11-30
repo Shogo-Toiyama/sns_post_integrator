@@ -85,8 +85,16 @@ function cleaned(value, size) {
   return typeof value === 'string' ? value.trim().slice(0, size) || undefined : undefined;
 }
 
+// Sites whose posts may hold a video for the analyzer.
+const VIDEO_PLATFORMS = new Set(['YouTube', 'TikTok', 'Instagram', 'X', 'Facebook', 'Threads', 'LinkedIn', 'Truth Social']);
+const ANALYSIS_BATCH = 5;
+
 // Result of the video analyzer, sent by the home worker.
+// {status: "no_video" | "failed"} records that the post cannot be analyzed, so it is not offered again.
 function readAnalysis(body) {
+  if (body?.status === 'no_video' || body?.status === 'failed') {
+    return { analysis_status: body.status, analyzed_at: new Date().toISOString() };
+  }
   const lines = Array.isArray(body?.on_screen_text) ? body.on_screen_text.filter((line) => typeof line === 'string') : [];
   const onScreen = cleaned(typeof body?.on_screen_text === 'string' ? body.on_screen_text : lines.join(' '), 5000);
   const topics = Array.isArray(body?.topics)
@@ -101,6 +109,7 @@ function readAnalysis(body) {
     ...(transcript ? { transcript } : {}),
     ...(onScreen ? { on_screen_text: onScreen } : {}),
     ...(topics.length ? { topics } : {}),
+    analysis_status: 'done',
     analyzed_at: new Date().toISOString(),
   };
 }
@@ -122,6 +131,19 @@ async function readLink(request) {
     platform: platformFor(url.hostname),
     ...(sharedText ? { shared_text: sharedText } : {}),
   };
+}
+
+function hasOwnThumbnail(item) {
+  return typeof item.thumbnail === 'string' && item.thumbnail.startsWith('/api/thumbs/');
+}
+
+// The home worker still has work on this post: a missing title, or a thumbnail not stored here yet.
+// (Signed image URLs on other sites expire, so it copies them while they are fresh.)
+function needsEnrichment(item) {
+  if (item.processing_status === 'pending' || item.enriched_at) return false;
+  const own = hasOwnThumbnail(item);
+  const external = /^https:\/\//.test(item.thumbnail ?? '') && !isAvatarUrl(item.thumbnail);
+  return !item.title || (!own && (external || !item.thumbnail || isAvatarUrl(item.thumbnail)));
 }
 
 const imageSignatures = {
@@ -167,7 +189,7 @@ export function createApp({ store, appToken, saveToken, workerToken, enqueueMeta
       const listing = target.pathname === '/api/items';
       const saving = target.pathname === '/api/save';
       const removedId = /^\/api\/items\/([\w-]{1,64})$/.exec(target.pathname)?.[1];
-      const work = /^\/api\/worker\/(?:(pending)|items\/([\w-]{1,64})(\/thumbnail|\/analysis)?)$/.exec(target.pathname);
+      const work = /^\/api\/worker\/(?:(pending|analysis-pending)|items\/([\w-]{1,64})(\/thumbnail|\/analysis)?)$/.exec(target.pathname);
       if (!listing && !saving && !removedId && !work) throw new RequestError(404, 'ページが見つかりません。');
       if (work && (!store.update || (!openAccess && !workerHash))) throw new RequestError(404, 'ページが見つかりません。');
       const method = work ? (work[1] ? 'GET' : work[3] === '/thumbnail' ? 'PUT' : 'POST')
@@ -190,18 +212,33 @@ export function createApp({ store, appToken, saveToken, workerToken, enqueueMeta
       }
 
       if (work) {
+        if (work[1] === 'analysis-pending') {
+          // Posts whose video has not been analyzed yet (older posts included). Newest first:
+          // their signed video URLs (Threads) are still fresh. A post waits until the thumbnail work is
+          // over, so the analyzer uses a video frame only when no real thumbnail could be stored.
+          const items = (await store.catalog())
+            .filter((item) => item.processing_status !== 'pending' && !item.analyzed_at && !needsEnrichment(item)
+              && VIDEO_PLATFORMS.has(item.platform ?? platformFor(item.hostname)))
+            .slice(0, ANALYSIS_BATCH)
+            .map((item) => ({
+              id: item.id,
+              url: item.url,
+              platform: item.platform ?? platformFor(item.hostname),
+              has_thumbnail: hasOwnThumbnail(item),
+              // Threads videos are fetched from these URLs (yt-dlp cannot read Threads).
+              videos: (Array.isArray(item.media) ? item.media : [])
+                .filter((media) => media?.type === 'video' && typeof media.url === 'string').map((media) => media.url),
+            }));
+          json(response, 200, { items });
+          return;
+        }
         if (work[1]) {
           // Signed image URLs on other sites expire, so a thumbnail that is not stored here yet
           // still needs the worker (it copies the image while the URL is fresh).
           const items = (await store.catalog())
-            .filter((item) => item.processing_status !== 'pending' && !item.enriched_at)
-            .map((item) => {
-              const own = typeof item.thumbnail === 'string' && item.thumbnail.startsWith('/api/thumbs/');
-              const external = /^https:\/\//.test(item.thumbnail ?? '') && !isAvatarUrl(item.thumbnail);
-              return { item, own, external };
-            })
-            .filter(({ item, own, external }) => !item.title || (!own && (external || !item.thumbnail || isAvatarUrl(item.thumbnail))))
+            .filter(needsEnrichment)
             .slice(0, 10)
+            .map((item) => ({ item, own: hasOwnThumbnail(item), external: /^https:\/\//.test(item.thumbnail ?? '') && !isAvatarUrl(item.thumbnail) }))
             .map(({ item, own, external }) => ({
               id: item.id,
               url: item.url,

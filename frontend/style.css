@@ -314,6 +314,31 @@ button:disabled { opacity: 0.5; cursor: default; }
 .action-row.center { justify-content: center; }
 .confirm-text { padding: 14px 16px; color: var(--muted); font-size: 0.875rem; text-align: center; }
 .sheet-error { margin-top: 12px; color: var(--danger); font-size: 0.875rem; text-align: center; }
+.analysis { margin-top: 18px; overflow: hidden; border-radius: 20px; background: #fff; }
+.analysis-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 50px;
+  padding: 0 16px;
+  font-size: 1.0625rem;
+  list-style: none;
+  cursor: pointer;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+.analysis-toggle::-webkit-details-marker { display: none; }
+.analysis-toggle:active { background: var(--fill); }
+.analysis-toggle .icon { width: 18px; height: 18px; color: var(--muted); transition: transform 0.2s ease-out; }
+.analysis[open] .analysis-toggle .icon { transform: rotate(90deg); }
+.analysis-body { display: flex; flex-direction: column; gap: 16px; padding: 4px 16px 16px; border-top: 0.5px solid var(--separator); }
+.analysis-body section { display: flex; flex-direction: column; gap: 8px; padding-top: 12px; }
+.analysis-body h3 { color: var(--muted); font-size: 0.8125rem; font-weight: 600; }
+.analysis-topics { display: flex; flex-wrap: wrap; gap: 6px; }
+.topic-chip { padding: 4px 12px; border-radius: 999px; background: var(--fill); font-size: 0.875rem; font-weight: 600; }
+.analysis-categories { color: var(--muted); font-size: 0.8125rem; }
+.analysis-summary { color: #3a3a3c; font-size: 0.9375rem; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
 
 /* ---- filter sheet ---- */
 .filter-sheet {
