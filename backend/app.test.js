@@ -8,6 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { createApp } from './app.js';
 import { startPipeline } from './pipeline.js';
 import { createDemoStore } from './store.js';
+import { CATEGORIES } from './topics.js';
 
 async function startApp(t, options = {}) {
   const app = createApp({ store: createDemoStore(), ...options });
@@ -81,39 +82,44 @@ test('persists the received URL, analyzes it in the background, and finds it by 
   const [record] = await reopened.catalog();
   assert.equal(record.processing_status, 'ready');
   assert.equal(record.url, originalUrl);
-  assert.equal(record.topic, '動物');
+  assert.deepEqual(record.topics, ['動物・ペット']);
   assert.equal(record.thumbnail, '/thumbnails/cat.jpg');
   assert.match(record.scene, /口に届かない/);
   assert.match(record.transcript, /びしょびしょ/);
   assert.equal(record.embedding.length, 12);
   assert.ok(Math.abs(Math.hypot(...record.embedding) - 1) < 0.0001);
 
-  const query = new URLSearchParams({ q: 'ねこが水道でびしょ濡れ', platform: 'YouTube', topic: '動物' });
+  // Posts store detailed categories; the app filters by their groups.
+  const query = new URLSearchParams({ q: 'ねこが水道でびしょ濡れ', platform: 'YouTube', topic: 'スポーツ・エンタメ' });
   const result = await (await fetch(`${base}/api/items?${query}`, options)).json();
   assert.deepEqual(result.platforms, ['YouTube']);
-  assert.deepEqual(result.topics, ['動物']);
+  assert.deepEqual(result.topics, ['スポーツ・エンタメ']);
   assert.equal(result.items[0].url, originalUrl);
-  query.set('topic', '料理');
+  assert.deepEqual(result.items[0].topic_groups, ['スポーツ・エンタメ']);
+  query.set('topic', '食');
   assert.deepEqual((await (await fetch(`${base}/api/items?${query}`, options)).json()).items, []);
 });
 
 test('combines multiple apps and topics with search and counts matching posts before pagination', async (t) => {
   const rows = [
-    ['YouTube', '動物', '限定動画'],
-    ['Instagram', '旅行', '限定配信'],
-    ['Instagram', '料理', '限定レシピ'],
-    ['TikTok', '動物', '限定クリップ'],
-    ['YouTube', '旅行', '通常の投稿'],
-  ].map(([platform, topic, title], id) => ({
-    id, platform, topic, title, created_at: '2026-01-01T00:00:00Z',
+    ['YouTube', ['動物・ペット'], '限定動画'],
+    ['Instagram', ['旅行・観光地', 'グルメ・お店'], '限定配信'],
+    ['Instagram', ['料理・レシピ'], '限定レシピ'],
+    ['TikTok', ['動物・ペット'], '限定クリップ'],
+    ['YouTube', ['旅行・観光地'], '通常の投稿'],
+  ].map(([platform, topics, title], id) => ({
+    id, platform, topics, title, created_at: '2026-01-01T00:00:00Z',
   }));
   const base = await startApp(t, { store: { catalog: async () => rows } });
   const query = new URLSearchParams([
-    ['q', '限定'], ['platform', 'YouTube'], ['platform', 'Instagram'], ['topic', '動物'], ['topic', '旅行'],
+    ['q', '限定'], ['platform', 'YouTube'], ['platform', 'Instagram'], ['topic', 'スポーツ・エンタメ'], ['topic', 'おでかけ・自然'],
   ]);
 
   const response = await fetch(`${base}/api/items?${query}`);
-  assert.deepEqual((await response.json()).items.map(({ id }) => id), [0, 1]);
+  const body = await response.json();
+  assert.deepEqual(body.items.map(({ id }) => id), [0, 1]);
+  // Groups with posts, in the app's order.
+  assert.deepEqual(body.topics, ['食', 'おでかけ・自然', 'スポーツ・エンタメ']);
 
   query.set('offset', '30');
   assert.deepEqual((await (await fetch(`${base}/api/items?${query}`)).json()).items, []);
@@ -191,8 +197,36 @@ test('keeps shared text and lets only the worker token enrich posts and store th
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
   })).status, 404);
 
+  const analyze = (body, token = 'worker-token') => send(`/api/worker/items/${id}/analysis`, token, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  });
+  assert.equal((await analyze({ video_summary: 'x' }, 'app-token')).status, 401);
+  assert.equal((await analyze({})).status, 400);
+  assert.equal((await analyze({
+    video_summary: 'SpaceXのスターシップが大気圏に突入する映像',
+    on_screen_text: ["Don't panic", 'S42'],
+    transcript: 'the starship '.repeat(2000), // longer than the usual 8 KB body limit
+    topics: ['科学・宇宙', '存在しないカテゴリ', '科学・宇宙', '乗り物・メカ'],
+  })).status, 200);
+  const [analyzed] = (await (await send('/api/items', 'app-token')).json()).items;
+  assert.deepEqual(analyzed.topics, ['科学・宇宙', '乗り物・メカ']);
+  assert.deepEqual(analyzed.topic_groups, ['テック・科学']);
+  assert.equal(analyzed.on_screen_text, "Don't panic S42");
+  assert.ok(analyzed.analyzed_at);
+  const found = await (await send(`/api/items?${new URLSearchParams({ q: 'スターシップ', topic: 'テック・科学' })}`, 'app-token')).json();
+  assert.deepEqual(found.items.map((item) => item.id), [id]);
+  assert.equal((await send(`/api/worker/items/${'f'.repeat(64)}/analysis`, 'worker-token', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ video_summary: 'x' }),
+  })).status, 404);
+
   assert.equal((await send(`/api/items/${id}`, 'app-token', { method: 'DELETE' })).status, 200);
   assert.equal((await send(thumbnail)).status, 404);
+});
+
+test('topic categories match the ones the video analyzer can choose', async () => {
+  const file = new URL('../video-analyzer/prompts/categories.txt', import.meta.url);
+  const listed = (await readFile(file, 'utf8')).split('\n').map((line) => line.trim()).filter(Boolean);
+  assert.deepEqual([...listed].sort(), [...CATEGORIES].sort());
 });
 
 test('worker routes are off without a worker token and list only unfinished posts', async (t) => {

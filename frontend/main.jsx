@@ -383,8 +383,9 @@ function FilterSheet({ filters, query, token, platforms, topics, onClose, onAppl
   }, [draft, query, token]);
 
   const groups = [
-    { key: 'platform', label: 'アプリ', options: platforms },
-    { key: 'topic', label: 'トピック', options: topics },
+    { key: 'platform', label: 'アプリ', options: platforms, empty: '投稿を保存すると、ここにアプリが表示されます。' },
+    // Topic groups (the backend maps each post's detailed categories to these).
+    { key: 'topic', label: 'トピック', options: topics, empty: '動画の解析が終わると、ここにトピックが表示されます。' },
   ];
 
   function dismiss() {
@@ -415,9 +416,8 @@ function FilterSheet({ filters, query, token, platforms, topics, onClose, onAppl
         </button>
       </header>
       <div className="sheet-body filter-body">
-        {groups.map(({ key, label, options }) => {
+        {groups.map(({ key, label, options, empty }) => {
           const values = [...new Set([...options, ...filters[key], ...draft[key]])];
-          if (key === 'topic' && !values.length) return null;
           return (
             <fieldset key={key} className="filter-group">
               <legend>{label}</legend>
@@ -431,7 +431,7 @@ function FilterSheet({ filters, query, token, platforms, topics, onClose, onAppl
                     </button>
                   ))}
                 </div>
-              ) : <p className="filter-empty">投稿を保存すると、ここにアプリが表示されます。</p>}
+              ) : <p className="filter-empty">{empty}</p>}
             </fieldset>
           );
         })}
@@ -720,7 +720,7 @@ function App() {
       </main>
 
       {filterOpen && ready && (
-        <FilterSheet filters={filters} query={query} token={token} platforms={platforms} topics={mock ? topics : []}
+        <FilterSheet filters={filters} query={query} token={token} platforms={platforms} topics={topics}
           onClose={() => setFilterOpen(false)} onApply={(selection) => {
             const changed = ['platform', 'topic'].some((group) => selection[group].length !== filters[group].length
               || selection[group].some((value) => !filters[group].includes(value)));

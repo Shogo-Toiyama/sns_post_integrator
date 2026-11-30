@@ -4,6 +4,7 @@ import { createServer } from 'node:http';
 import { searchCatalog } from './catalog.js';
 import { isAvatarUrl } from './metadata.js';
 import { platformFor } from './pipeline.js';
+import { CATEGORIES } from './topics.js';
 
 const buildDirectory = new URL('../frontend/dist/', import.meta.url);
 const contentTypes = {
@@ -16,6 +17,7 @@ const contentTypes = {
 
 const PAGE_SIZE = 30;
 const MAX_BODY_BYTES = 8192;
+const MAX_ANALYSIS_BYTES = 128 * 1024; // transcripts can be long
 
 class RequestError extends Error {
   constructor(status, message) {
@@ -66,13 +68,13 @@ async function readBody(request, limit = MAX_BODY_BYTES) {
   return Buffer.concat(chunks);
 }
 
-async function readJson(request) {
+async function readJson(request, limit = MAX_BODY_BYTES) {
   const contentType = request.headers['content-type']?.split(';')[0].trim().toLowerCase();
   if (contentType !== 'application/json') {
     throw new RequestError(415, 'Content-Type に application/json を指定してください。');
   }
   try {
-    return JSON.parse((await readBody(request)).toString('utf8'));
+    return JSON.parse((await readBody(request, limit)).toString('utf8'));
   } catch (error) {
     if (error instanceof RequestError) throw error;
     throw new RequestError(400, 'JSONの形式を確認してください。');
@@ -81,6 +83,26 @@ async function readJson(request) {
 
 function cleaned(value, size) {
   return typeof value === 'string' ? value.trim().slice(0, size) || undefined : undefined;
+}
+
+// Result of the video analyzer, sent by the home worker.
+function readAnalysis(body) {
+  const lines = Array.isArray(body?.on_screen_text) ? body.on_screen_text.filter((line) => typeof line === 'string') : [];
+  const onScreen = cleaned(typeof body?.on_screen_text === 'string' ? body.on_screen_text : lines.join(' '), 5000);
+  const topics = Array.isArray(body?.topics)
+    ? [...new Set(body.topics.filter((topic) => CATEGORIES.includes(topic)))].slice(0, 3) : [];
+  const videoSummary = cleaned(body?.video_summary, 3000);
+  const transcript = cleaned(body?.transcript, 60000);
+  if (!videoSummary && !transcript && !onScreen && !topics.length) {
+    throw new RequestError(400, '解析結果（video_summary・transcript・on_screen_text・topics）のどれかを送ってください。');
+  }
+  return {
+    ...(videoSummary ? { video_summary: videoSummary } : {}),
+    ...(transcript ? { transcript } : {}),
+    ...(onScreen ? { on_screen_text: onScreen } : {}),
+    ...(topics.length ? { topics } : {}),
+    analyzed_at: new Date().toISOString(),
+  };
 }
 
 async function readLink(request) {
@@ -145,10 +167,10 @@ export function createApp({ store, appToken, saveToken, workerToken, enqueueMeta
       const listing = target.pathname === '/api/items';
       const saving = target.pathname === '/api/save';
       const removedId = /^\/api\/items\/([\w-]{1,64})$/.exec(target.pathname)?.[1];
-      const work = /^\/api\/worker\/(?:(pending)|items\/([\w-]{1,64})(\/thumbnail)?)$/.exec(target.pathname);
+      const work = /^\/api\/worker\/(?:(pending)|items\/([\w-]{1,64})(\/thumbnail|\/analysis)?)$/.exec(target.pathname);
       if (!listing && !saving && !removedId && !work) throw new RequestError(404, 'ページが見つかりません。');
       if (work && (!store.update || (!openAccess && !workerHash))) throw new RequestError(404, 'ページが見つかりません。');
-      const method = work ? (work[1] ? 'GET' : work[3] ? 'PUT' : 'POST')
+      const method = work ? (work[1] ? 'GET' : work[3] === '/thumbnail' ? 'PUT' : 'POST')
         : listing ? 'GET' : saving ? 'POST' : 'DELETE';
       if (request.method !== method) {
         response.setHeader('Allow', method);
@@ -190,6 +212,12 @@ export function createApp({ store, appToken, saveToken, workerToken, enqueueMeta
               ...(external ? { thumbnail_url: item.thumbnail } : {}),
             }));
           json(response, 200, { items });
+          return;
+        }
+        if (work[3] === '/analysis') {
+          const found = await store.update(work[2], readAnalysis(await readJson(request, MAX_ANALYSIS_BYTES)));
+          if (!found) throw new RequestError(404, '投稿が見つかりません。');
+          json(response, 200, { saved: true });
           return;
         }
         if (work[3]) {

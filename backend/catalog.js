@@ -1,4 +1,5 @@
 import { mockEmbedding, normalizeText, platformFor } from './pipeline.js';
+import { TOPIC_GROUPS, categoriesOf, groupsOf } from './topics.js';
 
 export function searchCatalog(rows, { query, platforms, topics }) {
   const normalized = normalizeText(query);
@@ -8,15 +9,19 @@ export function searchCatalog(rows, { query, platforms, topics }) {
     ...row,
     platform: row.platform ?? platformFor(row.hostname),
     processing_status: row.processing_status ?? 'pending',
+    topic_groups: groupsOf(row),
   }));
 
   const results = entries
-    .filter((item) => (!platforms.length || platforms.includes(item.platform)) && (!topics.length || topics.includes(item.topic)))
+    // `topics` in the query are group names (the app shows groups, posts store detailed categories).
+    .filter((item) => (!platforms.length || platforms.includes(item.platform))
+      && (!topics.length || item.topic_groups.some((group) => topics.includes(group))))
     .map((item) => {
       const { embedding, ...post } = item;
       if (!normalized) return { post, score: 0 };
       const searchable = normalizeText([
-        item.title, item.summary, item.transcript, item.scene, item.topic, item.platform, item.hostname, item.url,
+        item.title, item.summary, item.video_summary, item.on_screen_text, item.transcript, item.scene,
+        ...categoriesOf(item), ...item.topic_groups, item.platform, item.hostname, item.url,
       ].filter(Boolean).join(' '));
       const lexical = terms.filter((term) => searchable.includes(term)).length / terms.length;
       const similarity = vector.reduce((total, value, index) => total + value * (embedding?.[index] ?? 0), 0);
@@ -25,9 +30,10 @@ export function searchCatalog(rows, { query, platforms, topics }) {
     .filter(({ score }) => !normalized || score > 0)
     .sort((a, b) => b.score - a.score || Date.parse(b.post.created_at) - Date.parse(a.post.created_at));
 
+  const present = new Set(entries.flatMap((item) => item.topic_groups));
   return {
     posts: results.map(({ post }) => post),
     platforms: [...new Set(entries.map((item) => item.platform))].sort(),
-    topics: [...new Set(entries.map((item) => item.topic).filter(Boolean))].sort(),
+    topics: TOPIC_GROUPS.map(([group]) => group).filter((group) => present.has(group)),
   };
 }

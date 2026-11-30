@@ -4,18 +4,18 @@ Deploy:   modal deploy deploy.py
 
 Two services in one app, both started from memory snapshots so cold starts are short:
   - Whisper (T4):  transcript with timestamps                (faster-whisper large-v3-turbo)
-  - Gemma   (A10): looks at a video and answers YOUR prompt     (Gemma 4 12B 4-bit, served by vLLM)
-                   The prompt/schema are sent with each request, not deployed (see prompts/).
-
-Each service has:
-  GET  .../health    returns {} once the container is ready (use it to wake a container first)
-  POST .../transcribe  or  .../analyze   (multipart "file"; bearer token required)
+      GET .../health, POST .../transcribe (multipart "file")
+  - Gemma   (A10): the model only, as an OpenAI-compatible API (Gemma 4 12B 4-bit, served by vLLM)
+      GET /health, GET /v1/models, POST /v1/chat/completions
+      Prompts, schemas and settings all come with each request (see prompts/ and test.py).
+      A video can be sent as a "video_url" content part; it is turned into frames here.
+  All calls need the bearer token.
 
 Notes
-  - One Gemma container takes 2 videos at once (vLLM generates them together); a 3rd request
+  - One Gemma container takes 2 requests at once (vLLM generates them together); a 3rd request
     starts another container, restored from the snapshot.
   - Snapshots are made on the first few cold starts after a deploy (Modal: 2-3 per GPU type).
-    Call /health a few times, one at a time, before relying on fast starts. See test.py --prime.
+    The first requests after a deploy are slow while they are made.
   - Containers stop 2 seconds after the last request.
 """
 import asyncio
@@ -32,7 +32,7 @@ GEMMA_MODEL = "google/gemma-4-12B-it-qat-w4a16-ct"
 WHISPER_MODEL = "deepdml/faster-whisper-large-v3-turbo-ct2"
 SCALEDOWN_SECONDS = 2
 MAX_CONTAINERS = 10          # Modal Starter: 10 GPUs at once in total
-VIDEOS_PER_GEMMA = 2         # videos one Gemma container works on at the same time
+REQUESTS_PER_GEMMA = 2       # requests one Gemma container works on at the same time (vLLM batches them)
 MAX_FRAMES = 30              # whole video in one vLLM request: 1 frame/s up to 30 s, then 30 frames spread evenly
 FRAME_HEIGHT = 720           # source frames; the model reduces each image to about 280 tokens anyway
 VLLM_PORT = 8000
@@ -85,7 +85,7 @@ whisper_image = (
     timeout=600,
     max_containers=MAX_CONTAINERS,
 )
-@modal.concurrent(max_inputs=VIDEOS_PER_GEMMA)
+@modal.concurrent(max_inputs=2)
 class Whisper:
     @modal.enter(snap=True)
     def load_model(self):
@@ -189,37 +189,12 @@ WARMUP_SCHEMA = {
     "required": ["items"],
     "additionalProperties": False,
 }
-LIMITS = {"prompt_chars": 20000, "schema_chars": 20000, "max_new_tokens": 4000}
 
 
 def response_format(schema: dict | None):
     if not schema:
         return None
     return {"type": "json_schema", "json_schema": {"name": "result", "strict": True, "schema": schema}}
-
-
-def parse(text: str):
-    cleaned = text.strip()
-    if cleaned.startswith("```"):
-        cleaned = cleaned.strip("`").removeprefix("json").strip()
-    try:
-        return json.loads(cleaned)
-    except ValueError:
-        cut = cleaned.rfind("},")  # cut off at the token limit: keep the completed scenes
-        if cut > 0:
-            try:
-                repaired = json.loads(cleaned[:cut + 1] + "]}")
-                repaired["truncated"] = True
-                return repaired
-            except ValueError:
-                pass
-        start, end = cleaned.find("{"), cleaned.rfind("}")
-        if start >= 0 and end > start:
-            try:
-                return json.loads(cleaned[start:end + 1])
-            except ValueError:
-                return None
-        return None
 
 
 def wait_ready(proc, timeout: float = 900) -> None:
@@ -262,7 +237,7 @@ def tiny_jpeg() -> str:
     enable_memory_snapshot=True,
     experimental_options={"enable_gpu_snapshot": True},
 )
-@modal.concurrent(max_inputs=VIDEOS_PER_GEMMA)
+@modal.concurrent(max_inputs=REQUESTS_PER_GEMMA)
 class Gemma:
     @modal.enter(snap=True)
     def start_and_snapshot(self):
@@ -281,7 +256,7 @@ class Gemma:
             "--limit-mm-per-prompt", json.dumps({"image": 32}),
             "--gpu-memory-utilization", "0.90",
             "--max-num-seqs", "8",
-            # Splits Gemma 4's thinking from the answer; the JSON schema is then applied only to the answer.
+            # Splits Gemma 4's thinking from the answer; a JSON schema then applies only to the answer.
             "--reasoning-parser", "gemma4",
         ])
         wait_ready(self.proc)
@@ -316,127 +291,136 @@ class Gemma:
     def stop(self):
         self.proc.terminate()
 
-    @staticmethod
-    def _frame(src: str, folder: str, index: int, at: float) -> str | None:
-        """One JPEG at `at` seconds (None when ffmpeg finds no frame there)."""
-        import subprocess
+    @modal.asgi_app()
+    def api(self):
+        """OpenAI-compatible API in front of vLLM (bearer token required).
 
-        path = os.path.join(folder, f"f{index:03d}.jpg")
-        subprocess.run(
-            ["ffmpeg", "-y", "-ss", f"{at:.3f}", "-i", src, "-an", "-frames:v", "1",
-             "-vf", f"scale=-2:'min({FRAME_HEIGHT},ih)'", "-q:v", "4", path],
-            capture_output=True,
-        )
-        return path if os.path.exists(path) and os.path.getsize(path) > 0 else None
-
-    async def _ask(self, frames: list[tuple[float, str]], prompt: str, options: dict) -> dict:
+        GET  /health                 {} once the container is ready (use it to wake a container)
+        GET  /v1/models
+        POST /v1/chat/completions    any OpenAI chat request: text, image_url, response_format,
+                                     temperature, max_tokens, chat_template_kwargs, ... are passed to vLLM.
+            Extra content part for video (expanded here into frames with time labels):
+              {"type": "video_url", "video_url": {"url": "data:video/mp4;base64,..."}, "max_frames": 30}
+              1 frame per second while the video is no longer than max_frames seconds, otherwise
+              max_frames frames spread evenly. The answer then has "video": {frames, frame_times, ...}.
+        """
         import time
 
         import httpx
+        from fastapi import FastAPI
+        from fastapi.responses import JSONResponse
 
-        content = []
-        for at, path in frames:
-            with open(path, "rb") as handle:
-                data = base64.b64encode(handle.read()).decode()
-            second = int(at)
-            content.append({"type": "text", "text": f"{second // 60}:{second % 60:02d}"})
-            content.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{data}"}})
-        content.append({"type": "text", "text": prompt})
-        payload = {"model": "gemma", "messages": [{"role": "user", "content": content}], **options}
-        started = time.time()
-        async with httpx.AsyncClient(timeout=900) as client:
-            response = await client.post(f"http://127.0.0.1:{VLLM_PORT}/v1/chat/completions", json=payload)
-        if response.status_code != 200:
-            raise HTTPException(status_code=502, detail=f"vllm: {response.text[:400]}")
-        body = response.json()
-        message = body["choices"][0]["message"]
-        text = (message.get("content") or "").strip()
-        thinking = message.get("reasoning_content") or message.get("reasoning") or ""
-        return {"text": text, "parsed": parse(text), "thinking": thinking,
-                "input_tokens": body["usage"]["prompt_tokens"], "output_tokens": body["usage"]["completion_tokens"],
-                "generate_seconds": round(time.time() - started, 2)}
+        web = FastAPI()
+        upstream = f"http://127.0.0.1:{VLLM_PORT}"
 
-    @modal.fastapi_endpoint(method="GET")
-    def health(self, request: Request):
-        check_token(request)  # waking a GPU costs money, so this needs the token too
-        return {}
+        @web.get("/health")
+        async def health(request: Request):
+            check_token(request)  # waking a GPU costs money, so this needs the token too
+            return {}
 
-    @modal.fastapi_endpoint(method="POST")
-    async def analyze(
-        self,
-        request: Request,
-        file: UploadFile = File(...),
-        prompt: str = Form(...),
-        schema: str | None = Form(None),
-        max_new_tokens: int = Form(1000),
-        temperature: float = Form(0.0),
-        presence_penalty: float = Form(0.0),
-        max_frames: int = Form(MAX_FRAMES),
-        thinking: bool = Form(False),
-    ):
-        """Look at the whole video at once (up to `max_frames` frames) and answer `prompt`.
+        @web.get("/v1/models")
+        async def models(request: Request):
+            check_token(request)
+            async with httpx.AsyncClient(timeout=30) as client:
+                response = await client.get(f"{upstream}/v1/models")
+            return JSONResponse(response.json(), status_code=response.status_code)
 
-        Frames: 1 per second while the video is no longer than max_frames seconds,
-        otherwise max_frames frames spread evenly over the video.
-
-        schema: optional JSON Schema (as a string). When given, vLLM forces the answer to fit it.
-        thinking: let Gemma 4 think before answering (the thinking text is returned as "thinking").
-        """
-        import subprocess
-        import tempfile
-        import time
-
-        check_token(request)
-        if not prompt.strip() or len(prompt) > LIMITS["prompt_chars"]:
-            raise HTTPException(status_code=422, detail="prompt must be 1-20000 characters")
-        schema_obj = None
-        if schema:
-            if len(schema) > LIMITS["schema_chars"]:
-                raise HTTPException(status_code=422, detail="schema is too long")
+        @web.post("/v1/chat/completions")
+        async def chat(request: Request):
+            check_token(request)
+            started = time.time()
             try:
-                schema_obj = json.loads(schema)
+                body = await request.json()
             except ValueError:
-                raise HTTPException(status_code=422, detail="schema is not valid JSON")
-            if not isinstance(schema_obj, dict):
-                raise HTTPException(status_code=422, detail="schema must be a JSON object")
-        if not (1 <= max_new_tokens <= LIMITS["max_new_tokens"]):
-            raise HTTPException(status_code=422, detail=f"max_new_tokens must be 1-{LIMITS['max_new_tokens']}")
-        if not (0.0 <= temperature <= 1.5) or not (0.0 <= presence_penalty <= 2.0):
-            raise HTTPException(status_code=422, detail="temperature 0-1.5, presence_penalty 0-2")
-        if not (1 <= max_frames <= MAX_FRAMES):
-            raise HTTPException(status_code=422, detail=f"max_frames must be 1-{MAX_FRAMES}")
-        options = {"max_tokens": max_new_tokens, "temperature": temperature, "presence_penalty": presence_penalty,
-                   # max_tokens covers the thinking and the answer together.
-                   "chat_template_kwargs": {"enable_thinking": thinking}}
-        if schema_obj:
-            options["response_format"] = response_format(schema_obj)
+                raise HTTPException(status_code=400, detail="body must be JSON")
+            if not isinstance(body, dict) or not isinstance(body.get("messages"), list):
+                raise HTTPException(status_code=400, detail="messages is required")
+            if body.get("stream"):
+                raise HTTPException(status_code=400, detail="stream is not supported")
+            body["model"] = "gemma"
+            videos = []
+            for message in body["messages"]:
+                content = message.get("content") if isinstance(message, dict) else None
+                if not isinstance(content, list):
+                    continue
+                expanded = []
+                for part in content:
+                    if isinstance(part, dict) and part.get("type") == "video_url":
+                        frames, meta = await expand_video(part)
+                        expanded += frames
+                        videos.append(meta)
+                    else:
+                        expanded.append(part)
+                message["content"] = expanded
+            async with httpx.AsyncClient(timeout=1100) as client:
+                response = await client.post(f"{upstream}/v1/chat/completions", json=body)
+            try:
+                answer = response.json()
+            except ValueError:
+                return JSONResponse({"error": response.text[:1000]}, status_code=502)
+            if response.status_code == 200:
+                answer["server"] = {"wake_seconds": self.wake_seconds,
+                                    "processing_seconds": round(time.time() - started, 2)}
+                if videos:
+                    answer["video"] = videos[0] if len(videos) == 1 else videos
+            return JSONResponse(answer, status_code=response.status_code)
 
-        started = time.time()
-        data = await file.read()
-        with tempfile.TemporaryDirectory() as folder:
-            src = os.path.join(folder, "input.mp4")
-            with open(src, "wb") as handle:
-                handle.write(data)
+        return web
+
+
+async def expand_video(part: dict) -> tuple[list[dict], dict]:
+    """A video_url part -> [time label, image, time label, image, ...] parts + info about the frames."""
+    import tempfile
+
+    url = (part.get("video_url") or {}).get("url", "")
+    if not url.startswith("data:") or ";base64," not in url:
+        raise HTTPException(status_code=400, detail="video_url must be a base64 data URL")
+    max_frames = part.get("max_frames", MAX_FRAMES)
+    if not isinstance(max_frames, int) or not (1 <= max_frames <= MAX_FRAMES):
+        raise HTTPException(status_code=400, detail=f"max_frames must be 1-{MAX_FRAMES}")
+    try:
+        data = base64.b64decode(url.split(";base64,", 1)[1])
+    except ValueError:
+        raise HTTPException(status_code=400, detail="video_url is not valid base64")
+    with tempfile.TemporaryDirectory() as folder:
+        src = os.path.join(folder, "input")
+        with open(src, "wb") as handle:
+            handle.write(data)
+        try:
             info = await asyncio.to_thread(probe, src)
-            if not info["has_video"]:
-                return {"filename": file.filename, "error": "no video stream"}
-            duration = max(float(info["duration"] or 0.0), 0.0)
-            count = max(1, min(max_frames, math.floor(duration)))
-            step = duration / count if duration > 0 else 0.0
-            times = [round((i + 0.5) * step, 2) for i in range(count)]  # middle of each slot
-            paths = await asyncio.gather(
-                *[asyncio.to_thread(self._frame, src, folder, i, at) for i, at in enumerate(times)]
-            )
-            frames = [(at, path) for at, path in zip(times, paths) if path]
-            if not frames:
-                return {"filename": file.filename, "error": "no frames could be read"}
-            result = await self._ask(frames, prompt, options)
-        # Kept as a one-item "pieces" list so callers written for the old 30 s pieces still work.
-        result.update(offset=0, frames=len(frames), frame_times=[at for at, _ in frames],
-                      interval_seconds=round(step, 2))
-        return {
-            "filename": file.filename, "model": GEMMA_MODEL, "gpu": "A10", "engine": "vllm",
-            "duration": info["duration"], "pieces": [result],
-            "wake_seconds": self.wake_seconds,
-            "processing_time_seconds": round(time.time() - started, 2),
-        }
+        except Exception:
+            raise HTTPException(status_code=400, detail="video could not be read")
+        if not info["has_video"]:
+            raise HTTPException(status_code=400, detail="no video stream")
+        duration = max(info["duration"], 0.0)
+        count = max(1, min(max_frames, math.floor(duration)))
+        step = duration / count if duration > 0 else 0.0
+        times = [round((i + 0.5) * step, 2) for i in range(count)]  # middle of each slot
+        paths = await asyncio.gather(*[asyncio.to_thread(grab_frame, src, folder, i, at) for i, at in enumerate(times)])
+        parts, used = [], []
+        for at, path in zip(times, paths):
+            if not path:
+                continue
+            with open(path, "rb") as handle:
+                image = base64.b64encode(handle.read()).decode()
+            second = int(at)
+            parts.append({"type": "text", "text": f"{second // 60}:{second % 60:02d}"})
+            parts.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{image}"}})
+            used.append(at)
+    if not used:
+        raise HTTPException(status_code=400, detail="no frames could be read")
+    return parts, {"duration": info["duration"], "frames": len(used), "frame_times": used,
+                   "interval_seconds": round(step, 2)}
+
+
+def grab_frame(src: str, folder: str, index: int, at: float) -> str | None:
+    """One JPEG at `at` seconds (None when ffmpeg finds no frame there)."""
+    import subprocess
+
+    path = os.path.join(folder, f"f{index:03d}.jpg")
+    subprocess.run(
+        ["ffmpeg", "-y", "-ss", f"{at:.3f}", "-i", src, "-an", "-frames:v", "1",
+         "-vf", f"scale=-2:'min({FRAME_HEIGHT},ih)'", "-q:v", "4", path],
+        capture_output=True,
+    )
+    return path if os.path.exists(path) and os.path.getsize(path) > 0 else None

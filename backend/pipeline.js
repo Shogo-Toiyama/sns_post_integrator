@@ -12,7 +12,7 @@ const sources = [
 
 const samples = [
   {
-    topic: '動物',
+    topics: ['動物・ペット'],
     title: '蛇口の水を飲みたい猫',
     summary: '蛇口に顔を近づけた猫。流れる水は口の手前で頭にかかってしまいます。',
     transcript: 'あれ、水が飲みたいの？ 頭がびしょびしょだよ。',
@@ -20,7 +20,7 @@ const samples = [
     thumbnail: '/thumbnails/cat.jpg',
   },
   {
-    topic: '料理',
+    topics: ['料理・レシピ'],
     title: 'フライパンで焼くパリパリ餃子',
     summary: '餃子を並べて蒸し焼きにし、最後にふたを外して底をカリッと仕上げます。',
     transcript: '水を入れてふたをします。水がなくなったら、最後にごま油を回しかけます。',
@@ -28,7 +28,7 @@ const samples = [
     thumbnail: '/thumbnails/food.jpg',
   },
   {
-    topic: '旅行',
+    topics: ['旅行・観光地', '自然・風景'],
     title: '湖畔を走る朝のローカル線',
     summary: '木々が色づく湖畔を、小さな電車がゆっくりと通り過ぎます。',
     transcript: null,
@@ -85,7 +85,7 @@ export function buildMockPost(link) {
 function mockAnalysis(example) {
   return {
     ...example,
-    embedding: mockEmbedding([example.title, example.summary, example.transcript, example.scene, example.topic].join(' ')),
+    embedding: mockEmbedding([example.title, example.summary, example.transcript, example.scene, ...example.topics].join(' ')),
     processed_at: new Date().toISOString(),
     processing_status: 'ready',
   };
