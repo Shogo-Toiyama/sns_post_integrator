@@ -84,7 +84,7 @@ curl -fsS http://127.0.0.1:3000/api/save \
 
 | メソッド | パス | 内容 |
 |---|---|---|
-| GET | `/api/worker/pending` | 未補完の投稿（最大10件）。`id`、`url`、`platform`、`shared_text`、`has_title`、`has_thumbnail` |
+| GET | `/api/worker/pending` | 未補完の投稿（最大10件）。`id`、`url`、`platform`、`shared_text`、`has_title`、`has_thumbnail`（自前の保存先にあるか）、`thumbnail_url`（他サイトに置かれたままの画像。期限が切れる前にコピーする） |
 | PUT | `/api/worker/items/<id>/thumbnail` | 画像本体（JPEG/PNG/WebP、700KBまで）を `Content-Type` 付きで送る |
 | POST | `/api/worker/items/<id>` | `{"title": "...", "summary": "..."}`。**最後に必ず呼ぶ**（これで補完済みの印が付き、再取得されない）。取れなかった場合は `{}` |
 

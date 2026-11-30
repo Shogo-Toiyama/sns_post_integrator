@@ -35,6 +35,11 @@ function fields(title, summary, thumbnail) {
 
 export class MetadataTemporaryError extends Error {}
 
+// Meta image URLs carry a kind: "-19" is a profile picture, "-15" is post media.
+export function isAvatarUrl(value) {
+  return typeof value === 'string' && /\/t51\.\d+-19\//.test(value);
+}
+
 // Share text often reads "Check this out https://...": drop the links and keep the words.
 export function titleFromSharedText(value) {
   if (typeof value !== 'string') return undefined;
@@ -120,9 +125,10 @@ async function youtube(fetcher, url, signal, key) {
   return fields(text(data?.title, 300), undefined, imageUrl(data?.thumbnail_url));
 }
 
-async function page(fetcher, initial, signal) {
+async function page(fetcher, initial, signal, seen = {}) {
   let url = initial;
   for (let redirects = 0; redirects <= 3; redirects++) {
+    seen.url = url;
     if (!hosts.has(url.hostname) || url.protocol !== 'https:' || url.port || url.username || url.password) break;
     const response = await request(fetcher, url, signal, { redirect: 'manual' });
     if (response.status >= 300 && response.status < 400) {
@@ -146,6 +152,37 @@ async function page(fetcher, initial, signal) {
     return fields(title, summary, thumbnail);
   }
   return {};
+}
+
+const threadsHosts = new Set(['threads.com', 'www.threads.com', 'threads.net', 'www.threads.net']);
+
+// For a photo post, Threads puts the author's avatar in og:image. The embed page lists the real media.
+async function threadsPost(fetcher, source, signal) {
+  const seen = {};
+  const base = await page(fetcher, source, signal, seen);
+  let thumbnail = isAvatarUrl(base.thumbnail) ? undefined : base.thumbnail;
+  const post = seen.url;
+  if (!thumbnail && post && /^\/@[\w.]+\/post\/[\w-]+\/?$/.test(post.pathname)) {
+    const embed = new URL(`${post.pathname.replace(/\/$/, '')}/embed`, post.origin);
+    try {
+      const response = await request(fetcher, embed, signal, { redirect: 'manual' });
+      if (response.ok && response.headers.get('content-type')?.includes('text/html')) {
+        const $ = load(await readBody(response, 768_000, true));
+        // Media shows up as <img>, a video poster, or a CSS background (link preview cards).
+        const candidates = $('img[src], video[poster], source[src], [style*="url("]').toArray().flatMap((node) => [
+          $(node).attr('src'), $(node).attr('poster'),
+          /url\(\s*['"]?([^'")\s]+)/.exec($(node).attr('style') ?? '')?.[1],
+        ]);
+        thumbnail = candidates.map(imageUrl)
+          .find((candidate) => candidate && !isAvatarUrl(candidate) && /\/t51\.\d+-15\//.test(candidate));
+      } else await response.body?.cancel();
+    } catch (error) {
+      if (!(error instanceof MetadataTemporaryError)) throw error;
+    }
+  }
+  // og:title is just "name (@user) on Threads"; the post text is the useful title.
+  const title = base.summary ? text(base.summary.replace(/\s+/g, ' '), 100) : base.title;
+  return fields(title, base.summary, thumbnail);
 }
 
 async function xPost(fetcher, source, signal) {
@@ -182,5 +219,6 @@ export async function fetchPostMetadata(link, { fetcher = fetch, youtubeApiKey }
   if (['x.com', 'www.x.com', 'twitter.com', 'www.twitter.com', 'mobile.twitter.com'].includes(url.hostname)) {
     return xPost(fetcher, url, signal);
   }
+  if (threadsHosts.has(url.hostname)) return threadsPost(fetcher, url, signal);
   return page(fetcher, url, signal);
 }

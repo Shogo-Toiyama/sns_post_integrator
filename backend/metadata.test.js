@@ -112,3 +112,37 @@ test('shared text becomes the title only when the page gave none', async (t) => 
   assert.equal(saved[0].title, 'Look at this cat');
   assert.equal(saved[0].processing_status, 'ready');
 });
+
+test('Threads photo posts use the post image, not the author avatar', async () => {
+  const avatar = 'https://scontent-sjc3-1.cdninstagram.com/v/t51.82787-19/avatar.jpg?x=1';
+  const photo = 'https://scontent-sjc3-1.cdninstagram.com/v/t51.82787-15/photo.jpg?x=2';
+  const requested = [];
+  const fetcher = (embed) => async (url) => {
+    requested.push(url.pathname);
+    if (url.pathname === '/share/abc') {
+      return new Response('', { status: 302, headers: { Location: '/@user/post/DgU1' } });
+    }
+    if (url.pathname.endsWith('/embed')) {
+      return new Response(embed, { headers: { 'content-type': 'text/html' } });
+    }
+    return new Response(`<meta property="og:title" content="user (@user) on Threads">
+      <meta property="og:description" content="余計な\nお世話だったかな">
+      <meta property="og:image" content="${avatar}">`, { headers: { 'content-type': 'text/html' } });
+  };
+
+  assert.deepEqual(await fetchPostMetadata({ url: 'https://www.threads.com/share/abc' }, {
+    fetcher: fetcher(`<img src="${avatar}"><img src="https://static.cdninstagram.com/rsrc.php/x.webp"><img src="${photo}">`),
+  }), { title: '余計な お世話だったかな', summary: '余計な\nお世話だったかな', thumbnail: photo });
+  assert.ok(requested.includes('/@user/post/DgU1/embed'));
+
+  // The image may sit in a CSS background (link preview card) instead of an <img>.
+  assert.equal((await fetchPostMetadata({ url: 'https://www.threads.com/share/abc' }, {
+    fetcher: fetcher(`<img src="${avatar}"><div style="background-image: url(${photo.replace(/&/g, '&amp;')})"></div>`),
+  })).thumbnail, photo);
+
+  // A text-only post has no media: better no thumbnail than the avatar.
+  const textOnly = await fetchPostMetadata({ url: 'https://www.threads.com/share/abc' }, {
+    fetcher: fetcher(`<img src="${avatar}">`),
+  });
+  assert.equal(textOnly.thumbnail, undefined);
+});

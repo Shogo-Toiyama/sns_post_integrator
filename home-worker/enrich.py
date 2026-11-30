@@ -26,6 +26,10 @@ ALLOWED_HOSTS = (
     'facebook.com', 'fb.watch', 'threads.net', 'threads.com',
 )
 USER_AGENT = 'sns-home-worker/1.0'
+# Image hosts whose thumbnail URLs the cloud service already saw; a URL from anywhere else is not fetched.
+IMAGE_HOSTS = (
+    'ytimg.com', 'twimg.com', 'fbcdn.net', 'cdninstagram.com', 'tiktokcdn.com', 'tiktokcdn-us.com', 'licdn.com',
+)
 
 
 def log(*parts):
@@ -83,6 +87,16 @@ def download_image(url):
     return data
 
 
+def image_allowed(url):
+    parsed = urlparse(url)
+    host = (parsed.hostname or '').lower()
+    return parsed.scheme == 'https' and any(host == d or host.endswith('.' + d) for d in IMAGE_HOSTS)
+
+
+def store_thumbnail(id_, url):
+    api('PUT', f'/api/worker/items/{id_}/thumbnail', to_jpeg(download_image(url)), 'image/jpeg')
+
+
 def to_jpeg(data):
     from PIL import Image, ImageOps
     Image.MAX_IMAGE_PIXELS = 50_000_000
@@ -127,33 +141,45 @@ def process(item, attempts):
     or after MAX_ATTEMPTS tries, so a hopeless link cannot block the queue."""
     id_ = item['id']
     fields = {}
-    uploaded = False
+    stored = False
     if not allowed(item['url']):
         log('skip (site not allowed):', item['url'])
         attempts[id_] = MAX_ATTEMPTS
     else:
-        try:
-            info = extract(item['url'])
-            if not item['has_title']:
-                title, summary = clean(info.get('title'), 300), clean(info.get('description'), 5000)
-                if title:
-                    fields['title'] = title
-                if summary:
-                    fields['summary'] = summary
-            if not item['has_thumbnail']:
-                url = pick_thumbnail(info)
-                if url:
-                    api('PUT', f'/api/worker/items/{id_}/thumbnail', to_jpeg(download_image(url)), 'image/jpeg')
-                    uploaded = True
-        except Exception as error:  # yt-dlp and the network fail in many ways; just retry later
-            log('failed:', item['url'], type(error).__name__, str(error)[:200])
+        # Copy the cloud service's thumbnail first: its signed URL is freshest right after saving,
+        # and this works even for sites yt-dlp does not support (such as Threads).
+        image_url = item.get('thumbnail_url')
+        if image_url and image_allowed(image_url):
+            try:
+                store_thumbnail(id_, image_url)
+                stored = True
+            except Exception as error:
+                log('thumbnail copy failed:', item['url'], type(error).__name__, str(error)[:150])
+        need_title = not item['has_title']
+        need_thumbnail = not item['has_thumbnail'] and not stored
+        if need_title or need_thumbnail:
+            try:
+                info = extract(item['url'])
+                if need_title:
+                    title, summary = clean(info.get('title'), 300), clean(info.get('description'), 5000)
+                    if title:
+                        fields['title'] = title
+                    if summary:
+                        fields['summary'] = summary
+                if need_thumbnail:
+                    url = pick_thumbnail(info)
+                    if url:
+                        store_thumbnail(id_, url)
+                        stored = True
+            except Exception as error:  # yt-dlp and the network fail in many ways; just retry later
+                log('failed:', item['url'], type(error).__name__, str(error)[:200])
         attempts[id_] = attempts.get(id_, 0) + 1
 
-    missing = (not item['has_thumbnail'] and not uploaded) or (not item['has_title'] and 'title' not in fields)
+    missing = (not item['has_thumbnail'] and not stored) or (not item['has_title'] and 'title' not in fields)
     if not missing or attempts[id_] >= MAX_ATTEMPTS:
         api('POST', f'/api/worker/items/{id_}', fields)
         attempts.pop(id_, None)
-        log('done:', item['url'], 'title' if 'title' in fields else '-', 'thumbnail' if uploaded else '-')
+        log('done:', item['url'], 'title' if 'title' in fields else '-', 'thumbnail' if stored else '-')
 
 
 def run_once():

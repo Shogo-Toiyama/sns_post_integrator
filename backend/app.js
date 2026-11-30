@@ -2,6 +2,7 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { searchCatalog } from './catalog.js';
+import { isAvatarUrl } from './metadata.js';
 import { platformFor } from './pipeline.js';
 
 const buildDirectory = new URL('../frontend/dist/', import.meta.url);
@@ -167,11 +168,25 @@ export function createApp({ store, appToken, saveToken, workerToken, enqueueMeta
 
       if (work) {
         if (work[1]) {
+          // Signed image URLs on other sites expire, so a thumbnail that is not stored here yet
+          // still needs the worker (it copies the image while the URL is fresh).
           const items = (await store.catalog())
-            .filter((item) => item.processing_status !== 'pending' && !item.enriched_at && (!item.thumbnail || !item.title))
+            .filter((item) => item.processing_status !== 'pending' && !item.enriched_at)
+            .map((item) => {
+              const own = typeof item.thumbnail === 'string' && item.thumbnail.startsWith('/api/thumbs/');
+              const external = /^https:\/\//.test(item.thumbnail ?? '') && !isAvatarUrl(item.thumbnail);
+              return { item, own, external };
+            })
+            .filter(({ item, own, external }) => !item.title || (!own && (external || !item.thumbnail || isAvatarUrl(item.thumbnail))))
             .slice(0, 10)
-            .map(({ id, url, platform, hostname, shared_text, title, thumbnail }) => ({
-              id, url, platform: platform ?? platformFor(hostname), shared_text, has_title: Boolean(title), has_thumbnail: Boolean(thumbnail),
+            .map(({ item, own, external }) => ({
+              id: item.id,
+              url: item.url,
+              platform: item.platform ?? platformFor(item.hostname),
+              shared_text: item.shared_text,
+              has_title: Boolean(item.title),
+              has_thumbnail: own,
+              ...(external ? { thumbnail_url: item.thumbnail } : {}),
             }));
           json(response, 200, { items });
           return;

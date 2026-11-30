@@ -40,6 +40,26 @@ def item(**kw):
 
 
 class EnrichTests(unittest.TestCase):
+    def test_expiring_thumbnail_is_copied_without_yt_dlp(self):
+        # Threads is not supported by yt-dlp, but its image can still be saved before the URL expires.
+        fake = Fake(error=AssertionError('yt-dlp must not be needed'))
+        fake.install()
+        self.addCleanup(fake.restore)
+        enrich.process(item(url='https://www.threads.com/@a/post/x', has_title=True,
+                            thumbnail_url='https://scontent.cdninstagram.com/v/t51.82787-15/p.jpg'), {})
+        self.assertEqual([c[:2] for c in fake.calls], [
+            ('PUT', f"/api/worker/items/{'a' * 64}/thumbnail"), ('POST', f"/api/worker/items/{'a' * 64}")])
+
+    def test_failed_copy_falls_back_to_yt_dlp_and_unknown_image_hosts_are_ignored(self):
+        fake = Fake({'title': 't', 'thumbnail': 'https://x/new.jpg'})
+        fake.install()
+        self.addCleanup(fake.restore)
+        enrich.process(item(has_title=True, thumbnail_url='https://evil.test/p.jpg'), {})
+        self.assertEqual([c[0] for c in fake.calls], ['PUT', 'POST'])  # thumbnail came from yt-dlp, not evil.test
+        self.assertTrue(enrich.image_allowed('https://scontent-sjc3-1.cdninstagram.com/a.jpg'))
+        for url in ('http://scontent.cdninstagram.com/a.jpg', 'https://cdninstagram.com.evil.test/a.jpg', 'https://192.168.0.5/a.jpg'):
+            self.assertFalse(enrich.image_allowed(url), url)
+
     def test_only_expected_https_sites_are_allowed(self):
         self.assertTrue(enrich.allowed('https://www.instagram.com/reel/x/'))
         self.assertTrue(enrich.allowed('https://youtu.be/abc'))

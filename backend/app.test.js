@@ -179,15 +179,27 @@ test('worker routes are off without a worker token and list only unfinished post
   const base = await startApp(t, { store, appToken: 'app-token', saveToken: 'shortcut-token', workerToken: 'worker-token' });
   await save(base, 'https://www.tiktok.com/@a/video/1', 'shortcut-token');
   await save(base, 'https://www.tiktok.com/@a/video/2', 'shortcut-token');
+  await save(base, 'https://www.tiktok.com/@a/video/3', 'shortcut-token');
   const headers = { Authorization: 'Bearer worker-token' };
   assert.deepEqual((await (await fetch(`${base}/api/worker/pending`, { headers })).json()).items, []);
 
-  const [first, second] = await store.catalog();
+  const [first, second, third] = await store.catalog();
   await store.update(first.id, { processing_status: 'unavailable' });
-  await store.update(second.id, { processing_status: 'ready', title: 't', thumbnail: 'https://i.ytimg.com/a.jpg' });
+  await store.update(second.id, { processing_status: 'ready', title: 't', thumbnail: '/api/thumbs/' + 'a'.repeat(32) });
   const { items } = await (await fetch(`${base}/api/worker/pending`, { headers })).json();
   assert.deepEqual(items.map((item) => item.id), [first.id]);
-  assert.deepEqual([items[0].has_title, items[0].has_thumbnail], [false, false]);
+  assert.deepEqual([items[0].has_title, items[0].has_thumbnail, items[0].thumbnail_url], [false, false, undefined]);
+
+  // A thumbnail still hosted elsewhere is copied while its signed URL is fresh; an avatar is not.
+  const signed = 'https://scontent.cdninstagram.com/v/t51.82787-15/p.jpg?sig=1';
+  const avatar = 'https://scontent.cdninstagram.com/v/t51.82787-19/a.jpg?sig=1';
+  await store.update(second.id, { thumbnail: signed });
+  await store.update(third.id, { processing_status: 'ready', title: 'x', thumbnail: avatar });
   await store.update(first.id, { enriched_at: 'now' });
+  const copied = (await (await fetch(`${base}/api/worker/pending`, { headers })).json()).items;
+  assert.deepEqual(copied.map((item) => [item.id, item.has_thumbnail, item.thumbnail_url]).sort(),
+    [[second.id, false, signed], [third.id, false, undefined]].sort());
+  await store.update(second.id, { enriched_at: 'now' });
+  await store.update(third.id, { enriched_at: 'now' });
   assert.deepEqual((await (await fetch(`${base}/api/worker/pending`, { headers })).json()).items, []);
 });
