@@ -97,7 +97,9 @@ def threads_media(item):
     if not match:
         return [], []
     page = fetch(match.group(0) + '/embed', 3_000_000, 30).decode('utf-8', 'replace')
+    # Photos and videos are <img>/<video> tags; a link card's picture is a CSS background image.
     found = [html.unescape(url) for url in re.findall(r'(?:src|href)="(https://[^"]+)"', page)]
+    found += [html.unescape(url.strip('\'"')) for url in re.findall(r'background-image:\s*url\(([^)]+)\)', page)]
     videos = [url for url in found if video_url_allowed(url) and '.mp4' in url]
     # Post images only: "-15" in the path is post media, "-19" a profile picture.
     images = [url for url in found if host_in(url, VIDEO_HOSTS) and re.search(r'/t51\.[\w.]*-15/', url) and '.mp4' not in url]

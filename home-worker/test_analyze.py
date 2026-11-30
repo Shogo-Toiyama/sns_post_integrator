@@ -35,6 +35,19 @@ class VideoHosts(unittest.TestCase):
         with self.assertRaises(analyze.NoVideo):
             analyze.download_threads({'media_known': True, 'videos': ['https://example.test/a.mp4']}, '/tmp')
 
+    def test_older_threads_post_is_read_from_its_embed_page(self):
+        page = ('<img src="https://x.cdninstagram.com/v/t51.82787-19/avatar.jpg?a=1">'
+                '<div style="background-image: url(https://x.cdninstagram.com/v/t51.82787-15/card.heic?stp=jpg&amp;b=2)"></div>'
+                '<video><source src="https://x.cdninstagram.com/o1/v/t2/f2/m86/clip.mp4?c=3"></video>').encode()
+        response = mock.MagicMock()
+        response.__enter__.return_value.geturl.return_value = 'https://www.threads.com/@a/post/Abc?xmt=1'
+        with mock.patch('urllib.request.urlopen', return_value=response), \
+                mock.patch.object(analyze, 'fetch', return_value=page) as fetch:
+            videos, images = analyze.threads_media({'url': 'https://www.threads.com/share/x', 'media_known': False})
+        fetch.assert_called_once_with('https://www.threads.com/@a/post/Abc/embed', 3_000_000, 30)
+        self.assertEqual(videos, ['https://x.cdninstagram.com/o1/v/t2/f2/m86/clip.mp4?c=3'])
+        self.assertEqual(images, ['https://x.cdninstagram.com/v/t51.82787-15/card.heic?stp=jpg&b=2'])  # not the avatar
+
     def test_threads_media_recorded_by_the_server_is_used_as_is(self):
         item = {'url': 'https://www.threads.com/@a/post/1', 'media_known': True,
                 'videos': ['https://x.cdninstagram.com/v.mp4'], 'images': ['https://x.cdninstagram.com/i.jpg']}
