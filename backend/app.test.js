@@ -9,6 +9,7 @@ import { createApp } from './app.js';
 import { startPipeline } from './pipeline.js';
 import { createDemoStore } from './store.js';
 import { CATEGORIES } from './topics.js';
+import { createEmbedder, VECTOR_DIMENSIONS } from './embedding.js';
 
 async function startApp(t, options = {}) {
   const app = createApp({ store: createDemoStore(), ...options });
@@ -310,4 +311,86 @@ test('posts saved before their site was supported get its name from the URL', as
   const body = await (await fetch(`${base}/api/items`)).json();
   assert.deepEqual(body.items.map((item) => [item.id, item.platform]), [[2, 'ウェブ'], [1, 'Truth Social']]);
   assert.deepEqual(body.platforms, ['Truth Social', 'ウェブ']);
+});
+
+// Stands in for Gemini Embedding 2: a 3-number "meaning" from the words in the text.
+function fakeEmbedder() {
+  const meaning = (text) => {
+    const v = [/宇宙|ロケット|スターシップ|rocket/i.test(text) ? 1 : 0, /猫|ねこ|cat/i.test(text) ? 1 : 0, 0.1];
+    const length = Math.hypot(...v);
+    return v.map((x) => x / length);
+  };
+  const calls = { query: [], document: [] };
+  return {
+    calls,
+    async query(words) { calls.query.push(words); return meaning(words); },
+    async document(title, text) { calls.document.push(`${title}|${text}`); return meaning(`${title} ${text}`); },
+  };
+}
+
+test('makes one search vector from everything known about a post and ranks by keywords and meaning', async (t) => {
+  const store = createDemoStore();
+  const embedder = fakeEmbedder();
+  const base = await startApp(t, { store, appToken: 'app-token', saveToken: 'shortcut-token', workerToken: 'worker-token', embedder });
+  const worker = { Authorization: 'Bearer worker-token', 'Content-Type': 'application/json' };
+  const app = { Authorization: 'Bearer app-token' };
+  await save(base, 'https://x.com/a/status/1', 'shortcut-token');
+  await save(base, 'https://www.tiktok.com/@a/video/2', 'shortcut-token');
+  await save(base, 'https://www.youtube.com/watch?v=3', 'shortcut-token');
+  const [youtube, tiktok, x] = await store.catalog();
+  await store.update(x.id, { processing_status: 'ready', title: '打ち上げの瞬間' });
+  await store.update(tiktok.id, { processing_status: 'ready', title: 'うちの猫', topics: ['動物・ペット'] });
+  await store.update(youtube.id, { processing_status: 'ready', title: 'Vlog' });
+
+  // The analysis result triggers the vector right away; it includes the title, summary and transcript.
+  await fetch(`${base}/api/worker/items/${x.id}/analysis`, {
+    method: 'POST', headers: worker,
+    body: JSON.stringify({ video_summary: 'SpaceXのスターシップが大気圏に突入する', transcript: 'the starship', topics: ['科学・宇宙'] }),
+  });
+  assert.match(embedder.calls.document.at(-1), /^打ち上げの瞬間\|SpaceXのスターシップ.*トピック：テック・科学、科学・宇宙\n話している内容：the starship$/s);
+
+  // The worker's batch call fills in the rest, and only once.
+  const vectors = async () => (await fetch(`${base}/api/worker/vectors`, { method: 'POST', headers: worker })).json();
+  assert.deepEqual(await vectors(), { updated: 2, remaining: 0 });
+  assert.deepEqual(await vectors(), { updated: 0, remaining: 0 });
+  const listed = (await (await fetch(`${base}/api/items`, { headers: app })).json()).items;
+  assert.ok(listed.every((item) => item.vector === undefined && item.vector_hash === undefined)); // never sent to the app
+
+  const search = async (params) => (await (await fetch(`${base}/api/items?${new URLSearchParams({ ...params, explain: '1' })}`, { headers: app })).json()).items;
+  // Meaning: "ロケット" is not written anywhere, but the vector finds the Starship video.
+  assert.deepEqual((await search({ q: 'ロケット' })).map((item) => item.id), [x.id]);
+  // Keywords: an exact word in the title.
+  assert.deepEqual((await search({ q: 'Vlog' })).map((item) => item.id), [youtube.id]);
+  // Both: the cat post first by meaning and its title.
+  const cat = await search({ q: '猫 うちの' });
+  assert.equal(cat[0].id, tiktok.id);
+  assert.ok(cat[0].ranking.keyword > 0 && cat[0].ranking.vector > 0.9);
+  // Filters first: only the posts that pass them are searched.
+  assert.deepEqual(await search({ q: 'ロケット', platform: 'TikTok' }), []);
+});
+
+test('search falls back to keywords when the query vector cannot be made', async (t) => {
+  const rows = [{ id: 1, title: 'スターシップ', vector: [1, 0, 0], created_at: '2026-01-01T00:00:00Z' }];
+  const embedder = { query: async () => { throw new Error('quota'); }, document: async () => [1, 0, 0] };
+  const base = await startApp(t, { store: { catalog: async () => rows }, embedder });
+  const { items } = await (await fetch(`${base}/api/items?q=スターシップ`)).json();
+  assert.deepEqual(items.map((item) => item.id), [1]);
+});
+
+test('the embedder asks Vertex AI with the task prefixes and remembers recent search words', async () => {
+  const sent = [];
+  const fetchImpl = async (url, options) => {
+    sent.push({ url, body: JSON.parse(options.body), auth: options.headers.Authorization });
+    return new Response(JSON.stringify({ embedding: { values: new Array(VECTOR_DIMENSIONS).fill(0.01) } }));
+  };
+  const auth = { getProjectId: async () => 'p', getAccessToken: async () => 'token' };
+  const embedder = createEmbedder({ fetchImpl, auth });
+  await embedder.query('スターシップ');
+  await embedder.query('スターシップ');
+  await embedder.document('', '本文');
+  assert.equal(sent.length, 2);
+  assert.equal(sent[0].url, 'https://aiplatform.us.rep.googleapis.com/v1/projects/p/locations/us/publishers/google/models/gemini-embedding-2:embedContent');
+  assert.equal(sent[0].auth, 'Bearer token');
+  assert.deepEqual(sent.map(({ body }) => body.content.parts[0].text), ['task: search result | query: スターシップ', 'title: none | text: 本文']);
+  assert.equal(sent[0].body.outputDimensionality, VECTOR_DIMENSIONS);
 });

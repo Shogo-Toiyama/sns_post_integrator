@@ -215,6 +215,14 @@ def main():
             busy = analyze.run_once() or busy
         except Exception as error:
             log('analysis check failed:', type(error).__name__, str(error)[:200])
+        try:
+            # Search vectors for new, changed and older posts (made by the server; 20 per call).
+            made = api('POST', '/api/worker/vectors', {})
+            if made.get('updated'):
+                log('search vectors:', made['updated'], 'made,', made.get('remaining', 0), 'left')
+            busy = made.get('remaining', 0) > 0 or busy
+        except Exception as error:
+            log('vector check failed:', type(error).__name__, str(error)[:200])
         time.sleep(10 if busy else INTERVAL)
 
 

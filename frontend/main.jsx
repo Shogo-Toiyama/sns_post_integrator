@@ -22,6 +22,7 @@ const platformIcons = new Map([
   ['Threads', threadsIcon], ['TikTok', tiktokIcon], ['Truth Social', truthSocialIcon], ['X', xIcon], ['YouTube', youtubeIcon],
 ]);
 const LONG_PRESS_MS = 450;
+const SEARCH_PAUSE_MS = 500;
 const MOVE_TOLERANCE = 10;
 
 async function requestItems({ token, filters, offset = 0, count = false, signal }) {
@@ -493,7 +494,10 @@ function App() {
   const [loading, setLoading] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [searching, setSearching] = useState(false);
-  const [searchText, setSearchText] = useState('');
+  // The words being typed (query) are kept apart from the words last searched (searchKey = filters.q):
+  // the search runs once the typing pauses for SEARCH_PAUSE_MS, not on every keystroke.
+  const [query, setQuery] = useState('');
+  const [composing, setComposing] = useState(false); // Japanese input not yet confirmed
   const [filters, setFilters] = useState(emptyFilters);
   const [filterOpen, setFilterOpen] = useState(false);
   const [selection, setSelection] = useState(null);
@@ -501,7 +505,8 @@ function App() {
   const expanded = useRef(false);
   const tokenInput = useRef(null);
   const searchInput = useRef(null);
-  const query = searchText.trim();
+  const typedKey = query.trim();
+  const searchKey = filters.q;
 
   const load = useCallback(async (accessToken, selection, { offset = 0, background = false, refresh = false } = {}) => {
     if (background && activeRequest.current) return;
@@ -579,10 +584,10 @@ function App() {
   }, [load, token]);
 
   useEffect(() => {
-    if (mode !== 'ready' || query === filters.q) return undefined;
-    const timer = setTimeout(() => applyFilters({ ...filters, q: query }), 350);
+    if (mode !== 'ready' || composing || typedKey === searchKey) return undefined;
+    const timer = setTimeout(() => applyFilters({ ...filters, q: typedKey }), SEARCH_PAUSE_MS);
     return () => clearTimeout(timer);
-  }, [applyFilters, filters, mode, query]);
+  }, [applyFilters, filters, mode, composing, typedKey, searchKey]);
 
   function unlock(event) {
     event.preventDefault();
@@ -595,12 +600,12 @@ function App() {
   }
 
   function clearSearch() {
-    setSearchText('');
-    if (filters.q) applyFilters({ ...filters, q: '' });
+    setQuery('');
+    if (searchKey) applyFilters({ ...filters, q: '' });
   }
 
   function refresh() {
-    const next = query === filters.q ? filters : { ...filters, q: query };
+    const next = typedKey === searchKey ? filters : { ...filters, q: typedKey };
     if (next !== filters) {
       setFilters(next);
       setItems([]);
@@ -668,14 +673,15 @@ function App() {
           <form id="post-search" className="search-form" role="search" onSubmit={(event) => {
             event.preventDefault();
             searchInput.current?.blur();
-            if (query !== filters.q) applyFilters({ ...filters, q: query });
+            if (typedKey !== searchKey) applyFilters({ ...filters, q: typedKey });
           }}>
             <div className="search-field">
               <Icon name="search" />
               <input ref={searchInput} type="text" inputMode="search" enterKeyHint="search" autoFocus autoCapitalize="none" autoCorrect="off"
-                aria-label="投稿を検索" maxLength={200} value={searchText} onChange={(event) => setSearchText(event.target.value)}
+                aria-label="投稿を検索" maxLength={200} value={query} onChange={(event) => setQuery(event.target.value)}
+                onCompositionStart={() => setComposing(true)} onCompositionEnd={() => setComposing(false)}
                 placeholder={mock ? '例：蛇口の水を飲もうとする猫' : '検索'} />
-              {searchText && (
+              {query && (
                 <button type="button" className="clear-button" aria-label="検索語を消す" onClick={() => {
                   clearSearch();
                   searchInput.current?.focus();
@@ -710,16 +716,16 @@ function App() {
         )}
         {ready && (
           <section aria-label={filtered ? '検索結果' : '保存した投稿'} aria-busy={loading}>
-            {(filterCount > 0 || (!searching && query)) && (
+            {(filterCount > 0 || (!searching && searchKey)) && (
               <div className="chips">
-                {!searching && query && (
-                  <button type="button" className="chip" aria-label={`検索語「${query}」を解除`} onClick={clearSearch}>
-                    <Icon name="search" /><span>{query}</span><Icon name="close" />
+                {!searching && searchKey && (
+                  <button type="button" className="chip" aria-label={`検索語「${searchKey}」を解除`} onClick={clearSearch}>
+                    <Icon name="search" /><span>{searchKey}</span><Icon name="close" />
                   </button>
                 )}
                 {['platform', 'topic'].flatMap((group) => filters[group].map((option) => (
                   <button key={`${group}:${option}`} type="button" className="chip" aria-label={`${option}の条件を解除`} onClick={() => {
-                    applyFilters({ ...filters, q: query, [group]: filters[group].filter((value) => value !== option) });
+                    applyFilters({ ...filters, q: typedKey, [group]: filters[group].filter((value) => value !== option) });
                   }}>
                     {group === 'platform' && <PlatformIcon platform={option} />}
                     <span>{option}</span><Icon name="close" />
@@ -754,11 +760,11 @@ function App() {
       </main>
 
       {filterOpen && ready && (
-        <FilterSheet filters={filters} query={query} token={token} platforms={platforms} topics={topics}
+        <FilterSheet filters={filters} query={typedKey} token={token} platforms={platforms} topics={topics}
           onClose={() => setFilterOpen(false)} onApply={(selection) => {
             const changed = ['platform', 'topic'].some((group) => selection[group].length !== filters[group].length
               || selection[group].some((value) => !filters[group].includes(value)));
-            if (query !== filters.q || changed) applyFilters({ q: query, ...selection });
+            if (typedKey !== searchKey || changed) applyFilters({ q: typedKey, ...selection });
           }} />
       )}
       {selected && <DetailSheet key={selected.id} item={selected} openingPointer={selection.openingPointer} onClose={closeSheet} onDelete={removeItem} />}

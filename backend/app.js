@@ -5,6 +5,7 @@ import { platformOf, searchCatalog } from './catalog.js';
 import { isAvatarUrl } from './metadata.js';
 import { platformFor } from './pipeline.js';
 import { CATEGORIES } from './topics.js';
+import { buildVector, needsVector } from './embedding.js';
 
 const buildDirectory = new URL('../frontend/dist/', import.meta.url);
 const contentTypes = {
@@ -88,6 +89,7 @@ function cleaned(value, size) {
 // Sites whose posts may hold a video for the analyzer.
 const VIDEO_PLATFORMS = new Set(['YouTube', 'TikTok', 'Instagram', 'X', 'Facebook', 'Threads', 'LinkedIn', 'Truth Social']);
 const ANALYSIS_BATCH = 5;
+const VECTOR_BATCH = 20;
 
 // Result of the video analyzer, sent by the home worker.
 // {status: "no_video" | "failed"} records that the post cannot be analyzed, so it is not offered again.
@@ -154,7 +156,7 @@ const imageSignatures = {
 };
 const MAX_THUMBNAIL_BYTES = 700_000;
 
-export function createApp({ store, appToken, saveToken, workerToken, enqueueMetadata, mock = true }) {
+export function createApp({ store, appToken, saveToken, workerToken, enqueueMetadata, embedder, mock = true }) {
   const openAccess = appToken === undefined && saveToken === undefined;
   if (!openAccess && (!appToken || !saveToken || /\s/.test(appToken + saveToken) || appToken === saveToken)) {
     throw new Error('APP_TOKEN と SAVE_TOKEN には、空白を含まない異なる値が必要です。');
@@ -165,6 +167,20 @@ export function createApp({ store, appToken, saveToken, workerToken, enqueueMeta
   const appHash = openAccess ? null : hash(appToken);
   const saveHash = openAccess ? null : hash(saveToken);
   const workerHash = workerToken === undefined ? null : hash(workerToken);
+
+  // The search vector covers the title, texts, analysis and transcript; remake it when they change.
+  async function refreshVector(post) {
+    if (!embedder || !post || !needsVector(post)) return false;
+    await store.update(post.id, await buildVector(embedder, post));
+    return true;
+  }
+  async function refreshVectorOf(id) {
+    try {
+      await refreshVector((await store.catalog()).find((item) => item.id === id));
+    } catch (error) {
+      console.error('Vector failed:', id, error.message); // the next /api/worker/vectors call retries
+    }
+  }
 
   return createServer({ requestTimeout: 15_000, headersTimeout: 10_000 }, async (request, response) => {
     response.setHeader('Cache-Control', 'no-store');
@@ -190,10 +206,10 @@ export function createApp({ store, appToken, saveToken, workerToken, enqueueMeta
       const listing = target.pathname === '/api/items';
       const saving = target.pathname === '/api/save';
       const removedId = /^\/api\/items\/([\w-]{1,64})$/.exec(target.pathname)?.[1];
-      const work = /^\/api\/worker\/(?:(pending|analysis-pending)|items\/([\w-]{1,64})(\/thumbnail|\/analysis)?)$/.exec(target.pathname);
+      const work = /^\/api\/worker\/(?:(pending|analysis-pending|vectors)|items\/([\w-]{1,64})(\/thumbnail|\/analysis)?)$/.exec(target.pathname);
       if (!listing && !saving && !removedId && !work) throw new RequestError(404, 'ページが見つかりません。');
       if (work && (!store.update || (!openAccess && !workerHash))) throw new RequestError(404, 'ページが見つかりません。');
-      const method = work ? (work[1] ? 'GET' : work[3] === '/thumbnail' ? 'PUT' : 'POST')
+      const method = work ? (work[1] === 'vectors' ? 'POST' : work[1] ? 'GET' : work[3] === '/thumbnail' ? 'PUT' : 'POST')
         : listing ? 'GET' : saving ? 'POST' : 'DELETE';
       if (request.method !== method) {
         response.setHeader('Allow', method);
@@ -213,6 +229,21 @@ export function createApp({ store, appToken, saveToken, workerToken, enqueueMeta
       }
 
       if (work) {
+        if (work[1] === 'vectors') {
+          // Called by the home worker every cycle: new posts, changed posts and older posts get vectors.
+          if (!embedder) throw new RequestError(404, 'ページが見つかりません。');
+          const stale = (await store.catalog()).filter(needsVector);
+          let updated = 0;
+          for (const post of stale.slice(0, VECTOR_BATCH)) {
+            try {
+              if (await refreshVector(post)) updated += 1;
+            } catch (error) {
+              console.error('Vector failed:', post.id, error.message);
+            }
+          }
+          json(response, 200, { updated, remaining: stale.length - updated });
+          return;
+        }
         if (work[1] === 'analysis-pending') {
           // Posts whose video has not been analyzed yet (older posts included). Newest first:
           // their signed video URLs (Threads) are still fresh. A post waits until the thumbnail work is
@@ -267,6 +298,7 @@ export function createApp({ store, appToken, saveToken, workerToken, enqueueMeta
         if (work[3] === '/analysis') {
           const found = await store.update(work[2], readAnalysis(await readJson(request, MAX_ANALYSIS_BYTES)));
           if (!found) throw new RequestError(404, '投稿が見つかりません。');
+          await refreshVectorOf(work[2]);
           json(response, 200, { saved: true });
           return;
         }
@@ -291,6 +323,7 @@ export function createApp({ store, appToken, saveToken, workerToken, enqueueMeta
           enriched_at: new Date().toISOString(),
         });
         if (!found) throw new RequestError(404, '投稿が見つかりません。');
+        if (title || summary) await refreshVectorOf(work[2]);
         json(response, 200, { saved: true });
         return;
       }
@@ -315,10 +348,20 @@ export function createApp({ store, appToken, saveToken, workerToken, enqueueMeta
       }
       const query = target.searchParams.get('q')?.trim() ?? '';
       if (query.length > 200) throw new RequestError(400, '検索語は200文字まで入力できます。');
+      let queryVector = null;
+      if (query && embedder) {
+        try {
+          queryVector = await embedder.query(query);
+        } catch (error) {
+          console.error('Query vector failed:', error.message); // keyword search still works
+        }
+      }
       const { posts, platforms, topics } = searchCatalog(await store.catalog(), {
         query,
         platforms: target.searchParams.getAll('platform').filter(Boolean),
         topics: target.searchParams.getAll('topic').filter(Boolean),
+        queryVector,
+        explain: target.searchParams.get('explain') === '1',
       });
       if (target.searchParams.get('count') === '1') {
         json(response, 200, { total: posts.length });

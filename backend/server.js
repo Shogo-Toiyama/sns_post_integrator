@@ -3,6 +3,7 @@ import { networkInterfaces } from 'node:os';
 import { resolve } from 'node:path';
 import { createApp } from './app.js';
 import { createCloudStore, createMetadataEnqueuer } from './cloud.js';
+import { createEmbedder } from './embedding.js';
 import { buildDemoPosts, startPipeline } from './pipeline.js';
 import { createDemoStore, createSupabaseStore } from './store.js';
 import { createMetadataWorker } from './worker.js';
@@ -53,7 +54,8 @@ if (cloud || worker) {
 
 const app = worker
   ? createMetadataWorker({ store, youtubeApiKey: process.env.YOUTUBE_API_KEY })
-  : createApp({ store, appToken, saveToken, workerToken, enqueueMetadata, mock: !cloud });
+  // Search vectors (Gemini Embedding 2 on Vertex AI) only in the cloud; the demo uses its concept vectors.
+  : createApp({ store, appToken, saveToken, workerToken, enqueueMetadata, embedder: cloud ? createEmbedder() : undefined, mock: !cloud });
 app.listen(port, host, () => {
   const actualPort = app.address().port;
   console.log(`Local: http://${host === '0.0.0.0' ? '127.0.0.1' : host}:${actualPort}`);
