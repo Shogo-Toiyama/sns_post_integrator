@@ -1,5 +1,5 @@
 import { createServer } from 'node:http';
-import { fetchPostMetadata, MetadataTemporaryError } from './metadata.js';
+import { fetchPostMetadata, MetadataTemporaryError, titleFromSharedText } from './metadata.js';
 
 export function createMetadataWorker({ store, fetchMetadata = fetchPostMetadata, maxAttempts = 4, youtubeApiKey }) {
   return createServer(async (request, response) => {
@@ -30,6 +30,8 @@ export function createMetadataWorker({ store, fetchMetadata = fetchPostMetadata,
       let result;
       try {
         const metadata = await fetchMetadata(post, { youtubeApiKey });
+        const shared = titleFromSharedText(post.shared_text);
+        if (!metadata.title && shared) metadata.title = shared;
         result = {
           ...metadata,
           processing_status: Object.keys(metadata).length ? 'ready' : 'unavailable',

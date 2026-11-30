@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { CloudTasksClient } from '@google-cloud/tasks';
 import { Firestore } from '@google-cloud/firestore';
 
@@ -9,6 +9,7 @@ export function postId(url) {
 export function createCloudStore() {
   const database = new Firestore();
   const posts = database.collection('saved_posts');
+  const thumbnails = database.collection('thumbnails');
 
   return {
     async save(link) {
@@ -23,13 +24,40 @@ export function createCloudStore() {
     },
     async remove(id) {
       const ref = posts.doc(id);
+      const snapshot = await ref.get();
+      if (!snapshot.exists) return false;
+      await ref.delete();
+      const key = snapshot.data().thumb_key;
+      if (key) await thumbnails.doc(key).delete().catch(() => {});
+      return true;
+    },
+    async update(id, fields) {
       try {
-        await ref.delete({ exists: true });
+        await posts.doc(id).update(fields);
         return true;
       } catch (error) {
         if (error.code === 5) return false;
         throw error;
       }
+    },
+    async putThumbnail(id, { type, data }) {
+      const ref = posts.doc(id);
+      const key = randomBytes(16).toString('hex');
+      return database.runTransaction(async (transaction) => {
+        const snapshot = await transaction.get(ref);
+        if (!snapshot.exists) return null;
+        const previous = snapshot.data().thumb_key;
+        transaction.set(thumbnails.doc(key), { type, data, post_id: id, created_at: new Date().toISOString() });
+        if (previous) transaction.delete(thumbnails.doc(previous));
+        transaction.update(ref, { thumbnail: `/api/thumbs/${key}`, thumb_key: key });
+        return key;
+      });
+    },
+    async thumbnail(key) {
+      const snapshot = await thumbnails.doc(key).get();
+      if (!snapshot.exists) return null;
+      const { type, data } = snapshot.data();
+      return { type, data: Buffer.from(data) };
     },
     async catalog() {
       const snapshot = await posts.orderBy('created_at', 'desc').get();

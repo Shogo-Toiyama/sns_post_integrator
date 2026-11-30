@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { test } from 'node:test';
-import { fetchPostMetadata, MetadataTemporaryError } from './metadata.js';
+import { fetchPostMetadata, MetadataTemporaryError, titleFromSharedText } from './metadata.js';
 import { createMetadataWorker } from './worker.js';
 
 test('YouTube share link returns the actual snippet and thumbnail', async () => {
@@ -35,7 +35,7 @@ test('previews preserve public post text and avoid arbitrary targets', async () 
     });
   };
   assert.deepEqual(await fetchPostMetadata({ url: 'https://x.com/example/status/123?s=share' }, { fetcher }), {
-    title: 'Authorさんの投稿',
+    title: 'Cat & water Second line',
     summary: 'Cat & water\nSecond line',
     thumbnail: 'https://pbs.twimg.com/media/x.jpg',
   });
@@ -81,4 +81,34 @@ test('metadata worker retries temporary failures and leaves a saved link intact'
   assert.equal(status, 'unavailable');
   assert.equal((await send()).status, 204);
   assert.equal(calls, 2);
+});
+
+test('shared text becomes the title only when the page gave none', async (t) => {
+  assert.equal(titleFromSharedText('猫が水を飲む動画 https://vt.tiktok.com/ZS123/ #cat'), '猫が水を飲む動画 #cat');
+  assert.equal(titleFromSharedText('https://vt.tiktok.com/ZS123/'), undefined);
+
+  const saved = [];
+  const worker = createMetadataWorker({
+    store: {
+      async claim() {
+        return { disposition: 'claimed', post: { url: 'https://vt.tiktok.com/x/', shared_text: 'Look https://vt.tiktok.com/x/ at this cat' }, lease: 'l' };
+      },
+      async complete(_id, _lease, metadata) {
+        saved.push(metadata);
+        return true;
+      },
+    },
+    async fetchMetadata() {
+      return {};
+    },
+  });
+  worker.listen(0, '127.0.0.1');
+  await once(worker, 'listening');
+  t.after(() => new Promise((resolve) => worker.close(resolve)));
+  const response = await fetch(`http://127.0.0.1:${worker.address().port}/internal/metadata`, {
+    method: 'POST', body: JSON.stringify({ id: 'b'.repeat(64) }),
+  });
+  assert.equal(response.status, 204);
+  assert.equal(saved[0].title, 'Look at this cat');
+  assert.equal(saved[0].processing_status, 'ready');
 });

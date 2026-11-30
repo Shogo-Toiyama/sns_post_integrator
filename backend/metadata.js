@@ -35,6 +35,12 @@ function fields(title, summary, thumbnail) {
 
 export class MetadataTemporaryError extends Error {}
 
+// Share text often reads "Check this out https://...": drop the links and keep the words.
+export function titleFromSharedText(value) {
+  if (typeof value !== 'string') return undefined;
+  return text(value.replace(/https?:\/\/\S+/gi, ' ').replace(/\s+/g, ' '), 100);
+}
+
 async function request(fetcher, url, signal, { redirect = 'error' } = {}) {
   try {
     const response = await fetcher(url, {
@@ -157,7 +163,7 @@ async function xPost(fetcher, source, signal) {
   const result = {
     ...(preview.status === 'fulfilled' ? preview.value : {}),
     ...(author ? { title: `${author}さんの投稿` } : {}),
-    ...(summary ? { summary } : {}),
+    ...(summary ? { title: text(summary.replace(/\s+/g, ' '), 100), summary } : {}),
   };
   if (!Object.keys(result).length) {
     const failure = [preview, embed].find((item) => item.status === 'rejected');

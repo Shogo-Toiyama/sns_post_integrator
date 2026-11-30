@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 
@@ -6,6 +6,7 @@ export function createDemoStore({ file } = {}) {
   let records = [];
   let tail = Promise.resolve();
   let loaded;
+  const images = new Map(); // demo only: thumbnails are not kept across restarts
 
   function load() {
     loaded ??= file
@@ -54,8 +55,33 @@ export function createDemoStore({ file } = {}) {
       });
     },
     remove(id) {
-      return mutate((previous) => previous.some((item) => item.id === id)
-        ? previous.filter((item) => item.id !== id) : null);
+      return mutate((previous) => {
+        const target = previous.find((item) => item.id === id);
+        if (!target) return null;
+        images.delete(target.thumb_key);
+        return previous.filter((item) => item.id !== id);
+      });
+    },
+    update(id, fields) {
+      return mutate((previous) => {
+        const index = previous.findIndex((item) => item.id === id);
+        return index < 0 ? null : previous.with(index, { ...previous[index], ...fields });
+      });
+    },
+    async putThumbnail(id, { type, data }) {
+      const key = randomBytes(16).toString('hex');
+      const stored = await mutate((previous) => {
+        const index = previous.findIndex((item) => item.id === id);
+        if (index < 0) return null;
+        images.delete(previous[index].thumb_key);
+        return previous.with(index, { ...previous[index], thumbnail: `/api/thumbs/${key}`, thumb_key: key });
+      });
+      if (!stored) return null;
+      images.set(key, { type, data });
+      return key;
+    },
+    async thumbnail(key) {
+      return images.get(key) ?? null;
     },
     async catalog() {
       await load();

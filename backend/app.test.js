@@ -114,3 +114,80 @@ test('deletes a saved post with the app token only', async (t) => {
   assert.deepEqual((await (await fetch(`${base}/api/items`, app)).json()).items, []);
   assert.equal((await save(base, 'https://example.test/a', 'shortcut-token')).status, 201);
 });
+
+test('keeps shared text and lets only the worker token enrich posts and store thumbnails', async (t) => {
+  const base = await startApp(t, { appToken: 'app-token', saveToken: 'shortcut-token', workerToken: 'worker-token' });
+  const send = (path, token, options = {}) => fetch(`${base}${path}`, {
+    ...options,
+    headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}), ...options.headers },
+  });
+  const created = await send('/api/save', 'shortcut-token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ url: 'https://www.tiktok.com/@a/video/1', text: '  猫の動画 https://www.tiktok.com/@a/video/1  ' }),
+  });
+  assert.equal(created.status, 201);
+
+  const app = (await (await send('/api/items', 'app-token')).json()).items;
+  assert.equal(app[0].shared_text, '猫の動画 https://www.tiktok.com/@a/video/1');
+  const { id } = app[0];
+
+  assert.equal((await send('/api/worker/pending', 'app-token')).status, 401);
+  assert.equal((await send('/api/worker/pending', 'shortcut-token')).status, 401);
+  assert.equal((await send('/api/worker/pending')).status, 401);
+  assert.equal((await send('/api/items', 'worker-token')).status, 401);
+  assert.equal((await send(`/api/items/${id}`, 'worker-token', { method: 'DELETE' })).status, 401);
+
+  const png = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
+  const upload = (token, type, body) => send(`/api/worker/items/${id}/thumbnail`, token, {
+    method: 'PUT', headers: { 'Content-Type': type }, body,
+  });
+  assert.equal((await upload('app-token', 'image/png', png)).status, 401);
+  assert.equal((await upload('worker-token', 'text/html', png)).status, 415);
+  assert.equal((await upload('worker-token', 'image/png', Buffer.from('not an image'))).status, 400);
+  assert.equal((await upload('worker-token', 'image/png', Buffer.alloc(700_001, 1))).status, 413);
+  assert.equal((await upload('worker-token', 'image/png', png)).status, 200);
+
+  const [{ thumbnail }] = (await (await send('/api/items', 'app-token')).json()).items;
+  assert.match(thumbnail, /^\/api\/thumbs\/[a-f0-9]{32}$/);
+  const image = await send(thumbnail); // <img> sends no token
+  assert.equal(image.status, 200);
+  assert.equal(image.headers.get('content-type'), 'image/png');
+  assert.deepEqual(Buffer.from(await image.arrayBuffer()), png);
+  assert.equal((await send('/api/thumbs/' + '0'.repeat(32))).status, 404);
+
+  const finish = (body) => send(`/api/worker/items/${id}`, 'worker-token', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  });
+  assert.equal((await finish({ title: '猫が水を飲む', summary: 'キャプション' })).status, 200);
+  const [done] = (await (await send('/api/items', 'app-token')).json()).items;
+  assert.equal(done.title, '猫が水を飲む');
+  assert.equal(done.processing_status, 'ready');
+  assert.equal((await send(`/api/worker/items/${'f'.repeat(64)}`, 'worker-token', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
+  })).status, 404);
+
+  assert.equal((await send(`/api/items/${id}`, 'app-token', { method: 'DELETE' })).status, 200);
+  assert.equal((await send(thumbnail)).status, 404);
+});
+
+test('worker routes are off without a worker token and list only unfinished posts', async (t) => {
+  const off = await startApp(t, { appToken: 'app-token', saveToken: 'shortcut-token' });
+  assert.equal((await fetch(`${off}/api/worker/pending`, { headers: { Authorization: 'Bearer app-token' } })).status, 404);
+
+  const store = createDemoStore();
+  const base = await startApp(t, { store, appToken: 'app-token', saveToken: 'shortcut-token', workerToken: 'worker-token' });
+  await save(base, 'https://www.tiktok.com/@a/video/1', 'shortcut-token');
+  await save(base, 'https://www.tiktok.com/@a/video/2', 'shortcut-token');
+  const headers = { Authorization: 'Bearer worker-token' };
+  assert.deepEqual((await (await fetch(`${base}/api/worker/pending`, { headers })).json()).items, []);
+
+  const [first, second] = await store.catalog();
+  await store.update(first.id, { processing_status: 'unavailable' });
+  await store.update(second.id, { processing_status: 'ready', title: 't', thumbnail: 'https://i.ytimg.com/a.jpg' });
+  const { items } = await (await fetch(`${base}/api/worker/pending`, { headers })).json();
+  assert.deepEqual(items.map((item) => item.id), [first.id]);
+  assert.deepEqual([items[0].has_title, items[0].has_thumbnail], [false, false]);
+  await store.update(first.id, { enriched_at: 'now' });
+  assert.deepEqual((await (await fetch(`${base}/api/worker/pending`, { headers })).json()).items, []);
+});

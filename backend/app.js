@@ -50,30 +50,39 @@ async function serveFrontend(path, request, response) {
   return true;
 }
 
-async function readLink(request) {
-  const contentType = request.headers['content-type']?.split(';')[0].trim().toLowerCase();
-  if (contentType !== 'application/json') {
-    throw new RequestError(415, 'Content-Type に application/json を指定してください。');
-  }
-
+async function readBody(request, limit = MAX_BODY_BYTES) {
   const chunks = [];
   let size = 0;
   for await (const chunk of request.iterator({ destroyOnReturn: false })) {
     size += chunk.length;
-    if (size > MAX_BODY_BYTES) {
+    if (size > limit) {
       request.resume();
       throw new RequestError(413, 'リクエストが大きすぎます。');
     }
     chunks.push(chunk);
   }
+  return Buffer.concat(chunks);
+}
 
-  let data;
+async function readJson(request) {
+  const contentType = request.headers['content-type']?.split(';')[0].trim().toLowerCase();
+  if (contentType !== 'application/json') {
+    throw new RequestError(415, 'Content-Type に application/json を指定してください。');
+  }
   try {
-    data = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-  } catch {
+    return JSON.parse((await readBody(request)).toString('utf8'));
+  } catch (error) {
+    if (error instanceof RequestError) throw error;
     throw new RequestError(400, 'JSONの形式を確認してください。');
   }
+}
 
+function cleaned(value, size) {
+  return typeof value === 'string' ? value.trim().slice(0, size) || undefined : undefined;
+}
+
+async function readLink(request) {
+  const data = await readJson(request);
   const input = typeof data?.url === 'string' ? data.url.trim() : '';
   const url = /^https?:\/\/[^/\s]/i.test(input) && !/[\s\u0000-\u001f\u007f\\]/u.test(input)
     ? URL.parse(input) : null;
@@ -81,16 +90,34 @@ async function readLink(request) {
     throw new RequestError(400, '有効な http:// または https:// のリンクを入力してください。');
   }
 
-  return { url: url.href, hostname: url.hostname, platform: platformFor(url.hostname) };
+  // Text that came with the share (caption, post body). Optional.
+  const sharedText = cleaned(data.text, 2000);
+  return {
+    url: url.href,
+    hostname: url.hostname,
+    platform: platformFor(url.hostname),
+    ...(sharedText ? { shared_text: sharedText } : {}),
+  };
 }
 
-export function createApp({ store, appToken, saveToken, enqueueMetadata, mock = true }) {
+const imageSignatures = {
+  'image/jpeg': (bytes) => bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff,
+  'image/png': (bytes) => bytes.subarray(0, 4).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47])),
+  'image/webp': (bytes) => bytes.subarray(0, 4).toString('latin1') === 'RIFF' && bytes.subarray(8, 12).toString('latin1') === 'WEBP',
+};
+const MAX_THUMBNAIL_BYTES = 700_000;
+
+export function createApp({ store, appToken, saveToken, workerToken, enqueueMetadata, mock = true }) {
   const openAccess = appToken === undefined && saveToken === undefined;
   if (!openAccess && (!appToken || !saveToken || /\s/.test(appToken + saveToken) || appToken === saveToken)) {
     throw new Error('APP_TOKEN と SAVE_TOKEN には、空白を含まない異なる値が必要です。');
   }
+  if (workerToken !== undefined && (!workerToken || /\s/.test(workerToken) || workerToken === appToken || workerToken === saveToken)) {
+    throw new Error('WORKER_TOKEN には、空白を含まない他と異なる値が必要です。');
+  }
   const appHash = openAccess ? null : hash(appToken);
   const saveHash = openAccess ? null : hash(saveToken);
+  const workerHash = workerToken === undefined ? null : hash(workerToken);
 
   return createServer({ requestTimeout: 15_000, headersTimeout: 10_000 }, async (request, response) => {
     response.setHeader('Cache-Control', 'no-store');
@@ -102,11 +129,25 @@ export function createApp({ store, appToken, saveToken, enqueueMetadata, mock = 
       const target = new URL(request.url, 'http://localhost');
       if (await serveFrontend(target.pathname, request, response)) return;
 
+      const thumbKey = /^\/api\/thumbs\/([a-f0-9]{32})$/.exec(target.pathname)?.[1];
+      if (thumbKey) {
+        // Images are loaded by <img>, which cannot send a token; the key is random and unguessable.
+        if (!['GET', 'HEAD'].includes(request.method)) throw new RequestError(405, 'このメソッドは使えません。');
+        const image = await store.thumbnail?.(thumbKey);
+        if (!image) throw new RequestError(404, 'ページが見つかりません。');
+        response.writeHead(200, { 'Content-Type': image.type, 'Cache-Control': 'public, max-age=31536000, immutable' });
+        response.end(request.method === 'HEAD' ? undefined : image.data);
+        return;
+      }
+
       const listing = target.pathname === '/api/items';
       const saving = target.pathname === '/api/save';
       const removedId = /^\/api\/items\/([\w-]{1,64})$/.exec(target.pathname)?.[1];
-      if (!listing && !saving && !removedId) throw new RequestError(404, 'ページが見つかりません。');
-      const method = listing ? 'GET' : saving ? 'POST' : 'DELETE';
+      const work = /^\/api\/worker\/(?:(pending)|items\/([\w-]{1,64})(\/thumbnail)?)$/.exec(target.pathname);
+      if (!listing && !saving && !removedId && !work) throw new RequestError(404, 'ページが見つかりません。');
+      if (work && (!store.update || (!openAccess && !workerHash))) throw new RequestError(404, 'ページが見つかりません。');
+      const method = work ? (work[1] ? 'GET' : work[3] ? 'PUT' : 'POST')
+        : listing ? 'GET' : saving ? 'POST' : 'DELETE';
       if (request.method !== method) {
         response.setHeader('Allow', method);
         throw new RequestError(405, 'このメソッドは使えません。');
@@ -115,11 +156,49 @@ export function createApp({ store, appToken, saveToken, enqueueMetadata, mock = 
       if (!openAccess) {
         const token = request.headers.authorization?.match(/^Bearer (\S+)$/i)?.[1] ?? '';
         const tokenHash = hash(token);
-        // The Shortcut token may only save; browsing and deleting need the app token.
-        if (!timingSafeEqual(tokenHash, appHash) && !(saving && timingSafeEqual(tokenHash, saveHash))) {
+        // The Shortcut token may only save; the worker token may only use the worker routes.
+        const allowed = work ? timingSafeEqual(tokenHash, workerHash)
+          : timingSafeEqual(tokenHash, appHash) || (saving && timingSafeEqual(tokenHash, saveHash));
+        if (!allowed) {
           response.setHeader('WWW-Authenticate', 'Bearer');
           throw new RequestError(401, 'アプリ用のアクセストークンを確認してください。');
         }
+      }
+
+      if (work) {
+        if (work[1]) {
+          const items = (await store.catalog())
+            .filter((item) => item.processing_status !== 'pending' && !item.enriched_at && (!item.thumbnail || !item.title))
+            .slice(0, 10)
+            .map(({ id, url, platform, hostname, shared_text, title, thumbnail }) => ({
+              id, url, platform: platform ?? platformFor(hostname), shared_text, has_title: Boolean(title), has_thumbnail: Boolean(thumbnail),
+            }));
+          json(response, 200, { items });
+          return;
+        }
+        if (work[3]) {
+          const type = request.headers['content-type']?.split(';')[0].trim().toLowerCase();
+          if (!imageSignatures[type]) throw new RequestError(415, '画像（JPEG・PNG・WebP）を送ってください。');
+          const data = await readBody(request, MAX_THUMBNAIL_BYTES);
+          if (!imageSignatures[type](data)) throw new RequestError(400, '画像の形式を確認してください。');
+          const key = await store.putThumbnail(work[2], { type, data });
+          if (!key) throw new RequestError(404, '投稿が見つかりません。');
+          await store.update(work[2], { processing_status: 'ready' });
+          json(response, 200, { saved: true });
+          return;
+        }
+        const body = await readJson(request);
+        const title = cleaned(body?.title, 300);
+        const summary = cleaned(body?.summary, 5000);
+        const found = await store.update(work[2], {
+          ...(title ? { title } : {}),
+          ...(summary ? { summary } : {}),
+          ...(title || summary ? { processing_status: 'ready' } : {}),
+          enriched_at: new Date().toISOString(),
+        });
+        if (!found) throw new RequestError(404, '投稿が見つかりません。');
+        json(response, 200, { saved: true });
+        return;
       }
 
       if (saving) {

@@ -15,6 +15,7 @@ const port = Number(process.env.PORT ?? '3000');
 let store;
 let appToken;
 let saveToken;
+let workerToken;
 const cloud = process.env.APP_MODE === 'cloud';
 const worker = process.env.APP_MODE === 'metadata-worker';
 let enqueueMetadata;
@@ -27,6 +28,7 @@ if (cloud || worker) {
     }
     appToken = APP_TOKEN;
     saveToken = SAVE_TOKEN;
+    workerToken = process.env.WORKER_TOKEN;
     enqueueMetadata = createMetadataEnqueuer({ queue: METADATA_QUEUE, workerUrl: METADATA_WORKER_URL, invoker: METADATA_INVOKER });
   }
 } else if (demo) {
@@ -48,7 +50,7 @@ if (cloud || worker) {
 
 const app = worker
   ? createMetadataWorker({ store, youtubeApiKey: process.env.YOUTUBE_API_KEY })
-  : createApp({ store, appToken, saveToken, enqueueMetadata, mock: !cloud });
+  : createApp({ store, appToken, saveToken, workerToken, enqueueMetadata, mock: !cloud });
 app.listen(port, host, () => {
   const actualPort = app.address().port;
   console.log(`Local: http://${host === '0.0.0.0' ? '127.0.0.1' : host}:${actualPort}`);
