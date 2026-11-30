@@ -12,3 +12,5 @@ analysis-trial/.venv/
 analysis-trial/videos/
 analysis-trial/results/
 analysis-trial/.env
+__pycache__/
+*.pyc
