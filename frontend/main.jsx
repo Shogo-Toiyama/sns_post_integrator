@@ -71,6 +71,17 @@ function PlatformIcon({ platform }) {
   );
 }
 
+function Thumbnail({ src, className, loading }) {
+  const [landscape, setLandscape] = useState(false);
+
+  return (
+    <img className={className} src={src} alt="" loading={loading} draggable={false}
+      data-landscape={landscape || undefined}
+      onLoad={({ currentTarget }) => setLandscape(currentTarget.naturalWidth > currentTarget.naturalHeight)}
+      onError={() => setLandscape(false)} />
+  );
+}
+
 function PostTile({ item, onLongPress }) {
   const press = useRef(null);
   const lastPointerType = useRef('');
@@ -135,7 +146,7 @@ function PostTile({ item, onLongPress }) {
         suppressClick.current = true;
         onLongPress(item);
       }}>
-      {item.thumbnail ? <img className="tile-image" src={item.thumbnail} alt="" loading="lazy" draggable={false} />
+      {item.thumbnail ? <Thumbnail key={item.thumbnail} className="tile-image" src={item.thumbnail} loading="lazy" />
         : <span className="tile-placeholder">{item.platform}</span>}
       <span className="tile-badge" role="img" aria-label={item.platform}><PlatformIcon platform={item.platform} /></span>
       <span className="tile-caption"><span>{title}</span></span>
@@ -313,7 +324,7 @@ function DetailSheet({ item, openingPointer, onClose, onDelete }) {
         {handle}
         <div className="sheet-body">
           <div className="sheet-summary">
-            <div className="sheet-thumb">{item.thumbnail && <img src={item.thumbnail} alt="" />}</div>
+            <div className="sheet-thumb">{item.thumbnail && <Thumbnail key={item.thumbnail} src={item.thumbnail} />}</div>
             <div className="sheet-text">
               <span className="platform">{item.platform}</span>
               <h2>{title}</h2>
