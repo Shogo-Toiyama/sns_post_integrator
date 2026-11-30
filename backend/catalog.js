@@ -6,6 +6,10 @@ export function platformOf(item) {
   return item.platform && item.platform !== 'ウェブ' ? item.platform : platformFor(item.hostname ?? '');
 }
 
+// Facebook shows a login page instead of many public posts; its title and text say nothing.
+const LOGIN_WALL = /^(log in or sign up to view|see posts, photos and more on facebook\.?)$/i;
+const meaningful = (text) => (typeof text === 'string' && !LOGIN_WALL.test(text.trim()) ? text : undefined);
+
 export function searchCatalog(rows, { query, platforms, topics }) {
   const normalized = normalizeText(query);
   const vector = mockEmbedding(normalized);
@@ -13,6 +17,8 @@ export function searchCatalog(rows, { query, platforms, topics }) {
   const entries = rows.map((row) => ({
     ...row,
     platform: platformOf(row),
+    title: meaningful(row.title),
+    summary: meaningful(row.summary),
     processing_status: row.processing_status ?? 'pending',
     topic_groups: groupsOf(row),
   }));

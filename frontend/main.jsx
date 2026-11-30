@@ -349,7 +349,7 @@ function DetailSheet({ item, openingPointer, onClose, onDelete }) {
   );
 }
 
-// What the video analyzer found: the topic groups (as in the filter), the detailed categories and the summary.
+// What the analyzer found (from the video, or from the images of a post without one): the topic groups (as in the filter), the detailed categories and the summary.
 function VideoAnalysis({ item }) {
   const groups = item.topic_groups ?? [];
   const categories = item.topics ?? [];
@@ -357,7 +357,7 @@ function VideoAnalysis({ item }) {
   return (
     <details className="analysis">
       <summary className="analysis-toggle">
-        <span>動画の内容</span><Icon name="chevron" />
+        <span>{item.analysis_kind === 'images' ? '画像の内容' : '動画の内容'}</span><Icon name="chevron" />
       </summary>
       <div className="analysis-body">
         {groups.length > 0 && (

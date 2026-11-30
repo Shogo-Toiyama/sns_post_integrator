@@ -127,7 +127,8 @@ def choose_topics(env, record):
               .replace('{CATEGORIES}', '\n'.join(categories))
               .replace('{SUMMARY}', merged.get('summary') or '（なし）')
               .replace('{ON_SCREEN}', merged.get('on_screen_joined') or '（なし）')
-              .replace('{TRANSCRIPT}', transcript_text(record.get('whisper') or {}) or '（なし）'))
+              .replace('{TRANSCRIPT}', transcript_text(record.get('whisper') or {}) or '（なし）')
+              .replace('{POST_TEXT}', '（なし）'))
     schema = {'type': 'object', 'additionalProperties': False, 'required': ['topics'],
               'properties': {'topics': {'type': 'array', 'minItems': 1, 'maxItems': 3,
                                         'items': {'type': 'string', 'enum': categories}}}}

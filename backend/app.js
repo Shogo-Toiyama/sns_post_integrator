@@ -105,6 +105,7 @@ function readAnalysis(body) {
     throw new RequestError(400, '解析結果（video_summary・transcript・on_screen_text・topics）のどれかを送ってください。');
   }
   return {
+    analysis_kind: body?.kind === 'images' ? 'images' : 'video',
     ...(videoSummary ? { video_summary: videoSummary } : {}),
     ...(transcript ? { transcript } : {}),
     ...(onScreen ? { on_screen_text: onScreen } : {}),
@@ -220,15 +221,27 @@ export function createApp({ store, appToken, saveToken, workerToken, enqueueMeta
             .filter((item) => item.processing_status !== 'pending' && !item.analyzed_at && !needsEnrichment(item)
               && VIDEO_PLATFORMS.has(platformOf(item)))
             .slice(0, ANALYSIS_BATCH)
-            .map((item) => ({
-              id: item.id,
-              url: item.url,
-              platform: platformOf(item),
-              has_thumbnail: hasOwnThumbnail(item),
-              // Threads videos are fetched from these URLs (yt-dlp cannot read Threads).
-              videos: (Array.isArray(item.media) ? item.media : [])
-                .filter((media) => media?.type === 'video' && typeof media.url === 'string').map((media) => media.url),
-            }));
+            .map((item) => {
+              const media = Array.isArray(item.media) ? item.media : [];
+              const urls = (type) => media.filter((entry) => entry?.type === type && typeof entry.url === 'string').map((entry) => entry.url);
+              const thumbnail = typeof item.thumbnail === 'string' && !isAvatarUrl(item.thumbnail) ? item.thumbnail : null;
+              return {
+                id: item.id,
+                url: item.url,
+                platform: platformOf(item),
+                has_thumbnail: hasOwnThumbnail(item),
+                // Threads videos and images come from the URLs the metadata step recorded (yt-dlp cannot
+                // read Threads). media_known is false for posts saved before it was recorded.
+                media_known: Array.isArray(item.media),
+                videos: urls('video'),
+                images: urls('image'),
+                // For a post without a video: its thumbnail is analyzed with the other images.
+                ...(thumbnail ? { thumbnail } : {}),
+                // The post's own words, for choosing topics.
+                text: [item.title, item.summary, item.shared_text].filter((part) => typeof part === 'string' && part.trim())
+                  .join('\n').slice(0, 4000),
+              };
+            });
           json(response, 200, { items });
           return;
         }
