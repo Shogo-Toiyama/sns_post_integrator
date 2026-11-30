@@ -401,7 +401,7 @@ function FilterPanel({ open, filters, platforms, topics, onToggle, onReset }) {
   return (
     <section id="post-filters" className="filter-panel" aria-label="絞り込み条件" hidden={!open}>
       {groups.map(({ key, label, options, empty }) => {
-        const values = [...new Set([...options, ...filters[key]])];
+        const values = [...new Set([...filters[key], ...options])];
         return (
           <div key={key} className="filter-group" role="group" aria-labelledby={`filter-${key}-label`}>
             <span id={`filter-${key}-label`} className="filter-label">{label}</span>
