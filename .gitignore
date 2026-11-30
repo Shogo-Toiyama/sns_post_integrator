@@ -8,3 +8,7 @@ dist/
 supabase/.temp/
 home-worker/data/
 home-worker/urls.txt
+analysis-trial/.venv/
+analysis-trial/videos/
+analysis-trial/results/
+analysis-trial/.env
