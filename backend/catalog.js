@@ -1,23 +1,21 @@
 import { mockEmbedding, normalizeText, platformFor } from './pipeline.js';
 import { TOPIC_GROUPS, categoriesOf, groupsOf } from './topics.js';
+import { currentVector, meaningful } from './embedding.js';
 
 // A post saved before its site was supported was stored as "ウェブ"; look at its URL again.
 export function platformOf(item) {
   return item.platform && item.platform !== 'ウェブ' ? item.platform : platformFor(item.hostname ?? '');
 }
 
-// Facebook shows a login page instead of many public posts; its title and text say nothing.
-const LOGIN_WALL = /^(log in or sign up to view|see posts, photos and more on facebook\.?)$/i;
-const meaningful = (text) => (typeof text === 'string' && !LOGIN_WALL.test(text.trim()) ? text : undefined);
-
 // ---- ranking ----
 // Keyword matches and meaning (vector) matches are ranked separately, then merged with
 // reciprocal rank fusion: each list adds 1 / (RRF_K + rank). It needs no common scale between them.
 const RRF_K = 60;
-// Gemini Embedding 2 similarities: below the floor a post is unrelated; within RELATIVE of the best
-// match it is still a good answer for this query.
-export const VECTOR_FLOOR = 0.45;
-export const VECTOR_RELATIVE = 0.12;
+// Gemini Embedding 2 similarities sit close together: unrelated posts score about 0.55-0.65 and
+// related ones 0.64-0.72 (measured on the saved posts, Nov 2026). So a meaning-only match must
+// reach the floor and be within RELATIVE of the best one. Keyword matches are kept regardless.
+export const VECTOR_FLOOR = 0.62;
+export const VECTOR_RELATIVE = 0.04;
 const MOCK_FLOOR = 0.3; // the demo's tiny concept vectors
 // Where a word is found matters: the title and summary describe the post; a transcript mentions much.
 const FIELD_WEIGHTS = [
@@ -86,7 +84,7 @@ export function searchCatalog(rows, { query, platforms, topics, queryVector = nu
         shared_text: item.shared_text, scene: item.scene, transcript: item.transcript,
         site: [item.platform, item.hostname, item.url].filter(Boolean).join(' '),
       }).map(([name, text]) => [name, typeof text === 'string' && text ? normalizeText(text) : '']));
-      const similarity = queryVector ? dot(queryVector, vector) : dot(mockVector, embedding);
+      const similarity = queryVector ? dot(queryVector, currentVector(item)) : dot(mockVector, embedding);
       return { post, keyword: keywordScore(fields, terms), vector: similarity };
     });
 

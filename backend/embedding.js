@@ -48,6 +48,13 @@ export function createEmbedder({ model = MODEL, location = LOCATION, fetchImpl =
   };
 }
 
+// Facebook shows a login page instead of many public posts; its title and text say nothing.
+const LOGIN_WALL = /^(log in or sign up to view|see posts, photos and more on facebook\.?)$/i;
+export const meaningful = (text) => (typeof text === 'string' && !LOGIN_WALL.test(text.trim()) ? text : undefined);
+// A vector made from a few words ("mako on Threads") is close to every query, so such a post is
+// found by keywords only.
+const MIN_VECTOR_TEXT = 40;
+
 const withoutUrls = (text) => (typeof text === 'string' ? text.replace(/https?:\/\/\S+/g, ' ').replace(/\s+/g, ' ').trim() : '');
 const MAX_TEXT = 8000; // the model reads up to 8,192 tokens; the transcript is cut first
 
@@ -55,10 +62,10 @@ const MAX_TEXT = 8000; // the model reads up to 8,192 tokens; the transcript is 
  * text), what the analyzer saw (summary, on-screen text, topics) and what was said (Whisper). */
 export function vectorText(post) {
   const topics = [...groupsOf(post), ...categoriesOf(post)];
-  const title = typeof post.title === 'string' ? post.title.trim() : '';
+  const title = meaningful(post.title)?.trim() ?? '';
   const described = [
     post.video_summary,
-    post.summary,
+    meaningful(post.summary),
     withoutUrls(post.shared_text),
     post.on_screen_text && `画面の文字：${post.on_screen_text}`,
     topics.length && `トピック：${topics.join('、')}`,
@@ -69,10 +76,20 @@ export function vectorText(post) {
   return { title, text, hash };
 }
 
+/** Whether the post has enough text for a useful vector. */
+export function vectorWorthy(post) {
+  const { title, text } = vectorText(post);
+  return title.length + text.length >= MIN_VECTOR_TEXT;
+}
+
 /** Whether the post's vector is missing or was made from different text. */
 export function needsVector(post) {
-  const { title, text, hash } = vectorText(post);
-  return Boolean(title || text) && post.vector_hash !== hash;
+  return vectorWorthy(post) && post.vector_hash !== vectorText(post).hash;
+}
+
+/** The stored vector, if it still matches the post's text. */
+export function currentVector(post) {
+  return Array.isArray(post.vector) && vectorWorthy(post) && post.vector_hash === vectorText(post).hash ? post.vector : null;
 }
 
 /** Fields to store on the post. */

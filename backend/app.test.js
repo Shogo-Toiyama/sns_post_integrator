@@ -339,7 +339,7 @@ test('makes one search vector from everything known about a post and ranks by ke
   await save(base, 'https://www.youtube.com/watch?v=3', 'shortcut-token');
   const [youtube, tiktok, x] = await store.catalog();
   await store.update(x.id, { processing_status: 'ready', title: '打ち上げの瞬間' });
-  await store.update(tiktok.id, { processing_status: 'ready', title: 'うちの猫', topics: ['動物・ペット'] });
+  await store.update(tiktok.id, { processing_status: 'ready', title: 'うちの猫', video_summary: '白い猫が蛇口の水を飲もうとして、頭がびしょ濡れになる動画。', topics: ['動物・ペット'] });
   await store.update(youtube.id, { processing_status: 'ready', title: 'Vlog' });
 
   // The analysis result triggers the vector right away; it includes the title, summary and transcript.
@@ -351,7 +351,8 @@ test('makes one search vector from everything known about a post and ranks by ke
 
   // The worker's batch call fills in the rest, and only once.
   const vectors = async () => (await fetch(`${base}/api/worker/vectors`, { method: 'POST', headers: worker })).json();
-  assert.deepEqual(await vectors(), { updated: 2, remaining: 0 });
+  // The YouTube post has only a short title: too little for a useful vector, so keywords only.
+  assert.deepEqual(await vectors(), { updated: 1, remaining: 0 });
   assert.deepEqual(await vectors(), { updated: 0, remaining: 0 });
   const listed = (await (await fetch(`${base}/api/items`, { headers: app })).json()).items;
   assert.ok(listed.every((item) => item.vector === undefined && item.vector_hash === undefined)); // never sent to the app
@@ -370,7 +371,7 @@ test('makes one search vector from everything known about a post and ranks by ke
 });
 
 test('search falls back to keywords when the query vector cannot be made', async (t) => {
-  const rows = [{ id: 1, title: 'スターシップ', vector: [1, 0, 0], created_at: '2026-01-01T00:00:00Z' }];
+  const rows = [{ id: 1, title: 'スターシップ', created_at: '2026-01-01T00:00:00Z' }];
   const embedder = { query: async () => { throw new Error('quota'); }, document: async () => [1, 0, 0] };
   const base = await startApp(t, { store: { catalog: async () => rows }, embedder });
   const { items } = await (await fetch(`${base}/api/items?q=スターシップ`)).json();
