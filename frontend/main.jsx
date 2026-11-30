@@ -25,14 +25,13 @@ const LONG_PRESS_MS = 450;
 const SEARCH_PAUSE_MS = 500;
 const MOVE_TOLERANCE = 10;
 
-async function requestItems({ token, filters, offset = 0, count = false, signal }) {
+async function requestItems({ token, filters, offset = 0, signal }) {
   const headers = {};
   if (token) headers.Authorization = `Bearer ${token}`;
   const params = new URLSearchParams({ q: filters.q, offset });
   for (const group of ['platform', 'topic']) {
     for (const value of filters[group]) params.append(group, value);
   }
-  if (count) params.set('count', '1');
   let response;
   try {
     response = await fetch(`/api/items?${params}`, { headers, signal });
@@ -392,104 +391,41 @@ function VideoAnalysis({ item }) {
   );
 }
 
-function FilterSheet({ filters, query, token, platforms, topics, onClose, onApply }) {
-  const dialogRef = useRef(null);
-  const { className, style, handle } = useSheetDrag(dismiss);
-  const [draft, setDraft] = useState(() => ({ platform: filters.platform, topic: filters.topic }));
-  const [preview, setPreview] = useState(null);
-  const total = preview?.draft === draft && preview.query === query ? preview.total : null;
-
-  useEffect(() => {
-    const dialog = dialogRef.current;
-    const previous = document.body.style.overflow;
-    dialog.showModal();
-    // The browser may focus the close button automatically when the sheet opens.
-    if (dialog.contains(document.activeElement)) document.activeElement.blur();
-    document.body.style.overflow = 'hidden';
-    return () => {
-      dialog.close();
-      document.body.style.overflow = previous;
-    };
-  }, []);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    const timer = setTimeout(async () => {
-      try {
-        const data = await requestItems({ token, filters: { q: query, ...draft }, count: true, signal: controller.signal });
-        if (!controller.signal.aborted && Number.isInteger(data?.total)) setPreview({ draft, query, total: data.total });
-      } catch {
-        // A count preview is optional. The user can still apply the filters.
-      }
-    }, 200);
-    return () => {
-      clearTimeout(timer);
-      controller.abort();
-    };
-  }, [draft, query, token]);
-
+function FilterPanel({ open, filters, platforms, topics, onToggle, onReset }) {
+  const hasFilters = filters.platform.length > 0 || filters.topic.length > 0;
   const groups = [
-    { key: 'platform', label: 'アプリ', options: platforms, empty: '投稿を保存すると、ここにアプリが表示されます。' },
-    // Topic groups (the backend maps each post's detailed categories to these).
-    { key: 'topic', label: 'トピック', options: topics, empty: '動画の解析が終わると、ここにトピックが表示されます。' },
+    { key: 'platform', label: 'アプリ', options: platforms, empty: 'アプリなし' },
+    { key: 'topic', label: 'トピック', options: topics, empty: 'トピックなし' },
   ];
 
-  function dismiss() {
-    dialogRef.current.close();
-    onClose();
-  }
-
-  function toggle(group, option) {
-    setDraft((previous) => {
-      const values = previous[group];
-      return { ...previous, [group]: values.includes(option) ? values.filter((value) => value !== option) : [...values, option] };
-    });
-  }
-
   return (
-    <dialog ref={dialogRef} className={`${className} filter-sheet`} style={style} aria-labelledby="filter-title"
-      onCancel={(event) => { event.preventDefault(); dismiss(); }}
-      onClick={(event) => {
-        if (event.target !== event.currentTarget) return;
-        const { left, top, right, bottom } = event.currentTarget.getBoundingClientRect();
-        if (event.clientX < left || event.clientX > right || event.clientY < top || event.clientY > bottom) dismiss();
-      }}>
-      {handle}
-      <header className="filter-header">
-        <h2 id="filter-title">フィルター</h2>
-        <button type="button" className="round-button" aria-label="フィルターを閉じる" onClick={dismiss}>
-          <span className="round-icon"><Icon name="close" /></span>
-        </button>
-      </header>
-      <div className="sheet-body filter-body">
-        {groups.map(({ key, label, options, empty }) => {
-          const values = [...new Set([...options, ...filters[key], ...draft[key]])];
-          return (
-            <fieldset key={key} className="filter-group">
-              <legend>{label}</legend>
-              {values.length ? (
-                <div className="filter-options">
-                  {values.map((option) => (
-                    <button key={option} type="button" className="filter-option" aria-pressed={draft[key].includes(option)}
-                      onClick={() => toggle(key, option)}>
+    <section id="post-filters" className="filter-panel" aria-label="絞り込み条件" hidden={!open}>
+      {groups.map(({ key, label, options, empty }) => {
+        const values = [...new Set([...options, ...filters[key]])];
+        return (
+          <div key={key} className="filter-group" role="group" aria-labelledby={`filter-${key}-label`}>
+            <span id={`filter-${key}-label`} className="filter-label">{label}</span>
+            {values.length ? (
+              <div className="filter-options">
+                {values.map((option) => (
+                  <button key={option} type="button" className="filter-option" aria-pressed={filters[key].includes(option)}
+                    onClick={() => onToggle(key, option)}>
+                    <span className="filter-pill">
                       {key === 'platform' && <PlatformIcon platform={option} />}
-                      <span>{option}</span><Icon name="check" />
-                    </button>
-                  ))}
-                </div>
-              ) : <p className="filter-empty">{empty}</p>}
-            </fieldset>
-          );
-        })}
-      </div>
-      <footer className="filter-footer">
-        <button type="button" className="text-button" onClick={() => setDraft(emptySelection)}
-          disabled={!draft.platform.length && !draft.topic.length}>リセット</button>
-        <button type="button" className="primary" onClick={() => { dismiss(); onApply(draft); }}>
-          {total === null ? '表示する' : `${total}件を表示`}
-        </button>
-      </footer>
-    </dialog>
+                      {option}<Icon name="check" />
+                    </span>
+                  </button>
+                ))}
+              </div>
+            ) : <p className="filter-empty">{empty}</p>}
+            {key === 'topic' && hasFilters && (
+              <button type="button" className="text-button filter-reset" aria-label="すべてのフィルターを解除"
+                onClick={onReset}>解除</button>
+            )}
+          </div>
+        );
+      })}
+    </section>
   );
 }
 
@@ -615,6 +551,12 @@ function App() {
     if (searchKey) applyFilters({ ...filters, q: '' });
   }
 
+  function toggleFilter(group, option) {
+    const values = filters[group];
+    const next = values.includes(option) ? values.filter((value) => value !== option) : [...values, option];
+    applyFilters({ ...filters, q: composing ? searchKey : typedKey, [group]: next });
+  }
+
   function refresh() {
     const next = typedKey === searchKey ? filters : { ...filters, q: typedKey };
     if (next !== filters) {
@@ -667,15 +609,14 @@ function App() {
                 aria-busy={refreshing} disabled={refreshing} onClick={refresh}>
                 <span className="round-icon"><Icon name="refresh" /></span>
               </button>
-              <button type="button" className="round-button filter-button" aria-haspopup="dialog"
+              <button type="button" className="round-button filter-button" aria-controls="post-filters"
                 aria-expanded={filterOpen} aria-label={filterCount ? `フィルター（${filterCount}個の条件を適用中）` : 'フィルター'}
-                onClick={(event) => {
+                onClick={() => {
                   searchInput.current?.blur();
-                  event.currentTarget.blur();
-                  setFilterOpen(true);
+                  setFilterOpen((open) => !open);
                 }}>
-                <span className={`round-icon${filterCount ? ' active' : ''}`}><Icon name="filter" /></span>
-                {filterCount > 0 && <span className="filter-count" aria-hidden="true">{filterCount}</span>}
+                <span className={`round-icon${filterOpen || filterCount ? ' active' : ''}`}><Icon name="filter" /></span>
+                {!filterOpen && filterCount > 0 && <span className="filter-count" aria-hidden="true">{filterCount}</span>}
               </button>
             </div>
           )}
@@ -702,6 +643,8 @@ function App() {
             <button type="button" className="text-button" onClick={() => setSearching(false)}>閉じる</button>
           </form>
         )}
+        {ready && <FilterPanel open={filterOpen} filters={filters} platforms={platforms} topics={topics}
+          onToggle={toggleFilter} onReset={() => applyFilters({ q: composing ? searchKey : typedKey, ...emptySelection })} />}
       </header>
 
       <main className="page" inert={Boolean(selected)}>
@@ -727,21 +670,11 @@ function App() {
         )}
         {ready && (
           <section aria-label={filtered ? '検索結果' : '保存した投稿'} aria-busy={loading}>
-            {(filterCount > 0 || (!searching && searchKey)) && (
+            {!searching && searchKey && (
               <div className="chips">
-                {!searching && searchKey && (
-                  <button type="button" className="chip" aria-label={`検索語「${searchKey}」を解除`} onClick={clearSearch}>
-                    <Icon name="search" /><span>{searchKey}</span><Icon name="close" />
-                  </button>
-                )}
-                {['platform', 'topic'].flatMap((group) => filters[group].map((option) => (
-                  <button key={`${group}:${option}`} type="button" className="chip" aria-label={`${option}の条件を解除`} onClick={() => {
-                    applyFilters({ ...filters, q: typedKey, [group]: filters[group].filter((value) => value !== option) });
-                  }}>
-                    {group === 'platform' && <PlatformIcon platform={option} />}
-                    <span>{option}</span><Icon name="close" />
-                  </button>
-                )))}
+                <button type="button" className="chip" aria-label={`検索語「${searchKey}」を解除`} onClick={clearSearch}>
+                  <Icon name="search" /><span>{searchKey}</span><Icon name="close" />
+                </button>
               </div>
             )}
             {mock && <p className="mock-note">テスト用の解析です。長押しで詳細、タップで元の投稿を開きます。</p>}
@@ -770,14 +703,6 @@ function App() {
         )}
       </main>
 
-      {filterOpen && ready && (
-        <FilterSheet filters={filters} query={typedKey} token={token} platforms={platforms} topics={topics}
-          onClose={() => setFilterOpen(false)} onApply={(selection) => {
-            const changed = ['platform', 'topic'].some((group) => selection[group].length !== filters[group].length
-              || selection[group].some((value) => !filters[group].includes(value)));
-            if (typedKey !== searchKey || changed) applyFilters({ q: typedKey, ...selection });
-          }} />
-      )}
       {selected && <DetailSheet key={selected.id} item={selected} openingPointer={selection.openingPointer} onClose={closeSheet} onDelete={removeItem} />}
     </div>
   );
